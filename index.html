@@ -225,7 +225,6 @@
  *  取景：MediaPipe Pose Landmarker lite（全身 33 點）
  *  挑圖：清晰度 + 構圖分數 + Face Landmarker 閉眼分數（拍後才跑）
  *  拍後：WebGL 調色、Image Segmenter 背景虛化、比例裁切、水平校正
- *  構圖數字依據：IG 實測（主題頁 27 張、篠崎泫 10 張、林襄 10 張、李雅英 11 張、李多慧 7 張），見 設計方案.md
  * ===================================================================== */
 
 /* ---------------- 構圖樣子（可調整） ----------------
@@ -257,7 +256,10 @@ const ASPECTS = { '45': 4 / 5, '916': 9 / 16, '34': 3 / 4 };
 const XPOS = [{ k: 0.5, label: '人在中間' }, { k: 1 / 3, label: '人在左三分' }, { k: 2 / 3, label: '人在右三分' }];
 const TOL = { scale: 0.12, y: 0.04, x: 0.08 };   // 容許：縮放 ±12%、上下 ±4%、左右 ±8%
 const OK_ENTER = 0.85, OK_EXIT = 1.15, OK_FRAMES = 3, SWITCH_FRAMES = 3;
-const DETECT_INTERVAL = 1000 / 12, EMA = 0.45, LOST_MS = 800;
+const DETECT_MIN_MS = 1000 / 15, DETECT_MAX_MS = 350, DETECT_BUSY = 0.3;   // 偵測頻率依手機速度自動調：偵測最多佔 30% 的時間
+const DET_SIZE = 256;                                                     // 姿勢模型本身吃 256×256，餵更大只是多花時間縮圖
+const EMA = 0.45, LOST_MS = 800, UI_MS = 100;
+const DEBUG = /[?&]debug\b/.test(location.search);                    // 網址加 ?debug 會顯示偵測用 GPU 還是 CPU、每次花幾毫秒
 const LEG_GOOD = 1.55;          // 腿長指數（臀→腳踝 ÷ 肩→臀）；平視約 1.4，蹲低往上拍會變大（推估值）
 const LEVEL_WARN = 3, LEVEL_CLEAR = 2, LEVEL_SIGN = 1;
 const BURST_N = 5, BURST_GAP = 110;
@@ -288,6 +290,7 @@ const state = {
   stream: null, vision: null, fileset: null, pose: null, face: null, seg: null,
   modelStatus: 'idle', style: 'half', aspect: '45', xpos: 0, autoShoot: false, grid: true,
   running: false, lastDetect: 0, lastTs: 0, detectErrors: 0,
+  lastUI: 0, dirty: true, drawKey: '', detectCost: 0, detectInterval: 0, poseDelegate: '',
   lm: null, lastSeen: 0, metrics: null, ok: false, okStreak: 0, okSince: 0,
   instr: null, instrCand: null, instrCount: 0,
   roll: null, pitch: null, lastMotion: 0, motionAttached: false, levelWarn: false,
@@ -431,10 +434,13 @@ async function loadPose() {
   state.modelStatus = 'loading';
   try {
     const v = await getVision();
-    state.pose = await withTimeout(v.PoseLandmarker.createFromOptions(state.fileset, {
-      baseOptions: { modelAssetPath: POSE_URL, delegate: 'CPU' }, runningMode: 'VIDEO', numPoses: 1,
+    const opts = (delegate) => ({
+      baseOptions: { modelAssetPath: POSE_URL, delegate }, runningMode: 'VIDEO', numPoses: 1,
       minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-    }), 30000, '姿勢模型載入');
+    });
+    // 先用 GPU（快很多，也不卡住畫面），不支援的手機退回 CPU
+    try { state.pose = await withTimeout(v.PoseLandmarker.createFromOptions(state.fileset, opts('GPU')), 30000, '姿勢模型載入'); state.poseDelegate = 'GPU'; }
+    catch (e) { console.warn('GPU 不可用，改用 CPU', e); state.pose = await withTimeout(v.PoseLandmarker.createFromOptions(state.fileset, opts('CPU')), 30000, '姿勢模型載入'); state.poseDelegate = 'CPU'; }
     state.modelStatus = 'ready'; state.lastSeen = performance.now();
     toast('人物偵測已就緒');
   } catch (e) {
@@ -480,19 +486,25 @@ function sourceRect(m, aspect) {
   sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(sw, m.vw - sx); sh = Math.min(sh, m.vh - sy);
   return { sx, sy, sw, sh };
 }
-const detCanvas = document.createElement('canvas'), detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
+// 不加 willReadFrequently：iPhone 上那會變成 CPU 畫布，每次把相機畫面畫進去都要整張從 GPU 讀回來，很慢
+const detCanvas = document.createElement('canvas'), detCtx = detCanvas.getContext('2d');
 
 /* ---------------- 偵測 ---------------- */
 function detect(now) {
   const src = sourceRect(viewMap(), state.aspect);
-  const k = Math.min(1, 480 / Math.max(src.sw, src.sh));
+  const k = Math.min(1, DET_SIZE / Math.max(src.sw, src.sh));
   const dw = Math.max(1, Math.round(src.sw * k)), dh = Math.max(1, Math.round(src.sh * k));
   if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
   detCtx.drawImage(video, src.sx, src.sy, src.sw, src.sh, 0, 0, dw, dh);
   let res;
   const ts = Math.max(now, state.lastTs + 1); state.lastTs = ts;
+  const t0 = performance.now();
   try { res = state.pose.detectForVideo(detCanvas, ts); state.detectErrors = 0; }
   catch (e) { console.warn(e); if (++state.detectErrors > 15) { state.modelStatus = 'failed'; } return; }
+  const cost = performance.now() - t0;
+  state.detectCost = state.detectCost ? state.detectCost + 0.2 * (cost - state.detectCost) : cost;
+  state.detectInterval = Math.min(DETECT_MAX_MS, Math.max(DETECT_MIN_MS, state.detectCost / DETECT_BUSY));
+  state.dirty = true;
   const L = res && res.landmarks && res.landmarks[0];
   if (L) {
     const fresh = !state.lm || now - state.lastSeen > 500;
@@ -502,7 +514,7 @@ function detect(now) {
     state.metrics = measure(state.lm, STYLES[state.style]);
     evaluate(now);
   }
-  if (now - state.lastLight > 500) { state.lastLight = now; state.light = measureLight(state.metrics); }
+  if (now - state.lastLight > 1000) { state.lastLight = now; state.light = measureLight(state.metrics); }
 }
 
 /* 由 33 個姿勢點算出：眼睛、肩、臀、膝、腳、下緣參考點、人物中心、腿長指數 */
@@ -603,6 +615,12 @@ function currentTip(now) {
   if (now - state.tipAt > 4500) { state.tipAt = now; state.tipIdx = (state.tipIdx + 1) % tips.length; }
   return '💡 ' + tips[state.tipIdx % tips.length];
 }
+const _domCache = new Map();
+function setDom(sel, prop, val) {            // 只有內容變了才動 DOM，避免每幀重排版
+  const key = sel + '|' + prop; if (_domCache.get(key) === val) return; _domCache.set(key, val);
+  const el = $(sel); if (prop === 'text') el.textContent = val; else if (prop === 'html') el.innerHTML = val;
+  else if (prop === 'transform') el.style.transform = val; else if (prop.startsWith('cls:')) el.classList.toggle(prop.slice(4), val);
+}
 function renderUI(now) {
   const shutter = $('#shutter'), st = STYLES[state.style];
   // 警示：歪、逆光、太暗、往下拍（全身）
@@ -610,40 +628,41 @@ function renderUI(now) {
   if (state.roll !== null) {
     const a = Math.abs(state.roll);
     if (!state.levelWarn && a > LEVEL_WARN) state.levelWarn = true; else if (state.levelWarn && a < LEVEL_CLEAR) state.levelWarn = false;
-    const lv = $('#level'); lv.classList.remove('hidden');
-    $('#levelBar').style.transform = `rotate(${(-state.roll).toFixed(1)}deg)`;
-    lv.classList.toggle('good', a < 1); lv.classList.toggle('bad', state.levelWarn);
+    setDom('#level', 'cls:hidden', false);
+    setDom('#levelBar', 'transform', `rotate(${(-state.roll).toFixed(0)}deg)`);
+    setDom('#level', 'cls:good', a < 1); setDom('#level', 'cls:bad', state.levelWarn);
     if (state.levelWarn) warn = `手機歪了 ${a.toFixed(0)}°，請轉正`;
   }
   const L = state.light;
   if (!warn && L && L.face !== null && L.all > 0.42 && L.face < L.all * 0.6) warn = '逆光：臉太暗，請換角度讓光照在臉上';
   else if (!warn && L && L.all < 0.16) warn = '太暗了，請到亮一點的地方';
   if (!warn && st.legs && state.pitch !== null && state.pitch < -8) warn = '手機不要往下拍，腿會變短';
-  $('#warnPill').textContent = warn; $('#warnPill').classList.toggle('hidden', !warn);
+  setDom('#warnPill', 'text', warn); setDom('#warnPill', 'cls:hidden', !warn);
 
   // 儀表：仰角、腿長指數
   const parts = [];
   if (st.legs && state.pitch !== null) parts.push(`<span class="${state.pitch >= 0 && state.pitch <= 20 ? 'good' : 'warn'}">仰角 ${state.pitch.toFixed(0)}°</span>`);
   const m = state.metrics;
   if (st.legs && m && m.legIdx) parts.push(`<span class="${m.legIdx >= LEG_GOOD ? 'good' : 'warn'}">腿長指數 ${m.legIdx.toFixed(2)}</span>`);
-  $('#meters').innerHTML = parts.join('');
+  if (DEBUG && state.poseDelegate) parts.push(`<span>${state.poseDelegate} ${state.detectCost.toFixed(0)}ms／每 ${state.detectInterval.toFixed(0)}ms</span>`);
+  setDom('#meters', 'html', parts.join(''));
 
-  if (state.modelStatus === 'loading' || state.modelStatus === 'idle') { setGuide('lost', '…', '人物偵測載入中…', '首次約需數秒，載入前也可以直接拍'); shutter.classList.remove('ready'); return; }
-  if (state.modelStatus !== 'ready') { setGuide('lost', '!', '構圖輔助未啟用', '可直接按快門，拍完一樣能調色'); shutter.classList.remove('ready'); return; }
+  if (state.modelStatus === 'loading' || state.modelStatus === 'idle') { setGuide('lost', '…', '人物偵測載入中…', '首次約需數秒，載入前也可以直接拍'); setDom('#shutter', 'cls:ready', false); return; }
+  if (state.modelStatus !== 'ready') { setGuide('lost', '!', '構圖輔助未啟用', '可直接按快門，拍完一樣能調色'); setDom('#shutter', 'cls:ready', false); return; }
   const lost = now - state.lastSeen;
   if (!state.lm || lost > LOST_MS || !m) {
     if (lost > LOST_MS) { state.lm = null; state.metrics = null; }
-    state.ok = false; state.okStreak = 0; state.instr = null; shutter.classList.remove('ready');
+    state.ok = false; state.okStreak = 0; state.instr = null; setDom('#shutter', 'cls:ready', false);
     setGuide('lost', '?', '找不到人', lost > 3000 ? '把鏡頭對準要拍的人，肩膀要入鏡；光線不足也會抓不到' : '');
     return;
   }
   if (state.ok) {
-    shutter.classList.add('ready');
+    setDom('#shutter', 'cls:ready', true);
     setGuide('ok', '✓', state.autoShoot ? '到位了，準備自動拍' : '到位了，按快門', currentTip(now));
     if (state.autoShoot && !state.busy && now - state.okSince > 900) startCountdown();
     return;
   }
-  shutter.classList.remove('ready');
+  setDom('#shutter', 'cls:ready', false);
   const it = state.instr && INSTR[state.instr];
   let sub = currentTip(now);
   if (st.ref === 'feet' && !m.feetVisible) sub = '要拍到腳，請退後或手機放低';
@@ -651,7 +670,7 @@ function renderUI(now) {
 }
 
 function resizeOverlay() {
-  const dpr = Math.min(devicePixelRatio || 1, 3), W = overlay.clientWidth, H = overlay.clientHeight;
+  const dpr = Math.min(devicePixelRatio || 1, 2), W = overlay.clientWidth, H = overlay.clientHeight;
   if (overlay.width !== Math.round(W * dpr) || overlay.height !== Math.round(H * dpr)) { overlay.width = Math.round(W * dpr); overlay.height = Math.round(H * dpr); }
   octx.setTransform(dpr, 0, 0, dpr, 0, 0); return { W, H };
 }
@@ -1006,10 +1025,13 @@ function closeEditor() {
 function loop(now) {
   requestAnimationFrame(loop);
   if (state.editing) return;
-  if (state.pose && state.modelStatus === 'ready' && video.readyState >= 2 && video.videoWidth && now - state.lastDetect >= DETECT_INTERVAL) {
+  if (state.pose && state.modelStatus === 'ready' && video.readyState >= 2 && video.videoWidth && now - state.lastDetect >= (state.detectInterval || DETECT_MIN_MS)) {
     state.lastDetect = now; detect(now);
   }
-  renderUI(now); draw();
+  if (state.dirty || now - state.lastUI >= UI_MS) { state.lastUI = now; renderUI(now); }
+  // 疊圖只在偵測結果、到位狀態、樣子／比例／格線、畫面大小改變時重畫
+  const key = [state.style, state.aspect, state.grid, state.xpos, state.ok, overlay.clientWidth, overlay.clientHeight, !!state.lm].join('|');
+  if (state.dirty || key !== state.drawKey) { state.drawKey = key; state.dirty = false; draw(); }
 }
 
 /* ---------------- 控制項 ---------------- */
