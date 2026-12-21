@@ -1,0 +1,1192 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>智慧構圖相機</title>
+<style>
+  :root {
+    --ok: #34c759;
+    --warn: #ffcc00;
+    --bad: #ff3b30;
+    --fg: #ffffff;
+    --panel: rgba(0, 0, 0, 0.55);
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; background: #000; color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Heiti TC", sans-serif;
+    overflow: hidden; overscroll-behavior: none; touch-action: manipulation;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+  .hidden { display: none !important; }
+
+  /* ---------- 取景畫面 ---------- */
+  #app { position: fixed; inset: 0; height: 100%; height: 100dvh; overflow: hidden; background: #000; }
+  #cam, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #cam { object-fit: cover; background: #000; }
+  #overlay { pointer-events: none; }
+
+  #topbar {
+    position: absolute; left: 0; right: 0; top: 0;
+    padding: calc(var(--safe-top) + 8px) 10px 8px;
+    background: linear-gradient(rgba(0,0,0,.6), rgba(0,0,0,0));
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+  }
+  .seg { display: flex; background: rgba(0,0,0,.5); border-radius: 999px; padding: 3px; gap: 2px; }
+  .seg button {
+    padding: 7px 14px; border-radius: 999px; background: transparent; font-size: 15px; font-weight: 600;
+    color: rgba(255,255,255,.85); white-space: nowrap;
+  }
+  .seg button.active { background: #fff; color: #000; }
+  .beta { font-size: 10px; background: var(--warn); color: #000; border-radius: 6px; padding: 1px 4px; margin-left: 3px; vertical-align: 2px; }
+  #privacyBadge { font-size: 11px; color: rgba(255,255,255,.75); background: rgba(0,0,0,.35); padding: 2px 8px; border-radius: 999px; }
+  #templateNote { font-size: 12px; color: #000; background: var(--warn); padding: 3px 10px; border-radius: 8px; max-width: 92%; text-align: center; }
+
+  /* 水平儀 */
+  #level { position: relative; width: 140px; height: 22px; margin-top: 2px; }
+  #level .ref { position: absolute; top: 10px; height: 2px; width: 22px; background: rgba(255,255,255,.7); }
+  #level .ref.l { left: 0; } #level .ref.r { right: 0; }
+  #level .bar { position: absolute; left: 26px; right: 26px; top: 10px; height: 2px; background: #fff; border-radius: 2px; transition: background .2s; }
+  #level.good .bar { background: var(--ok); }
+  #level.bad .bar { background: var(--bad); }
+  #levelWarn { font-size: 13px; font-weight: 700; background: var(--bad); color: #fff; padding: 4px 12px; border-radius: 999px; }
+  #motionBtn { font-size: 12px; background: rgba(255,255,255,.2); padding: 4px 12px; border-radius: 999px; }
+
+  /* 方向指示 */
+  #guide {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: calc(var(--safe-bottom) + 128px);
+    display: flex; align-items: center; gap: 10px; max-width: 92%;
+    padding: 10px 18px; border-radius: 999px; background: var(--panel);
+    font-size: 20px; font-weight: 700; line-height: 1.3; text-align: left;
+    transition: background .25s, color .25s;
+  }
+  #guide .gicon {
+    flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; font-size: 20px;
+    background: rgba(255,255,255,.2);
+  }
+  #guide.move .gicon { background: var(--warn); color: #000; }
+  #guide.ok { background: rgba(52,199,89,.92); color: #fff; }
+  #guide.ok .gicon { background: #fff; color: var(--ok); font-size: 24px; }
+  #guide.lost .gicon { background: rgba(255,255,255,.25); }
+  #guide.ok .gicon { animation: pop .35s ease-out; }
+  @keyframes pop { 0% { transform: scale(.4); } 70% { transform: scale(1.15); } 100% { transform: scale(1); } }
+  #guideSub {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: calc(var(--safe-bottom) + 98px); width: 92%; text-align: center;
+    font-size: 12px; color: rgba(255,255,255,.85); text-shadow: 0 1px 2px #000;
+  }
+
+  #bottombar {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 12px 24px calc(var(--safe-bottom) + 14px);
+    display: flex; align-items: center; justify-content: space-between;
+    background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.6));
+  }
+  .sidebtn {
+    width: 64px; height: 44px; border-radius: 12px; background: rgba(0,0,0,.45);
+    font-size: 12px; line-height: 1.2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }
+  .sidebtn b { font-size: 16px; }
+  #shutter {
+    width: 76px; height: 76px; border-radius: 50%; background: #fff;
+    box-shadow: 0 0 0 4px rgba(0,0,0,.4), 0 0 0 7px #fff; transition: transform .1s, background .2s;
+  }
+  #shutter:active { transform: scale(.92); }
+  #shutter.ready { background: var(--ok); box-shadow: 0 0 0 4px rgba(0,0,0,.4), 0 0 0 7px var(--ok); }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
+  #flash.on { opacity: .85; transition: none; }
+
+  /* ---------- 全螢幕面板（開始 / 錯誤 / 預覽） ---------- */
+  .screen {
+    position: fixed; inset: 0; z-index: 20; background: #0b0b0d; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: calc(var(--safe-top) + 28px) 24px calc(var(--safe-bottom) + 28px);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+    -webkit-user-select: text; user-select: text;
+  }
+  .screen h1 { font-size: 28px; margin: 0 0 6px; }
+  .screen h2 { font-size: 22px; margin: 0 0 10px; }
+  .screen p { margin: 6px 0; line-height: 1.6; color: rgba(255,255,255,.85); }
+  .screen ul, .screen ol { text-align: left; line-height: 1.7; color: rgba(255,255,255,.85); padding-left: 22px; margin: 10px 0; max-width: 420px; }
+  .btn {
+    display: inline-block; min-width: 200px; padding: 14px 24px; margin: 6px; border-radius: 14px;
+    font-size: 18px; font-weight: 700; background: #fff; color: #000; text-decoration: none;
+  }
+  .btn.primary { background: var(--ok); color: #fff; }
+  .btn.ghost { background: rgba(255,255,255,.14); color: #fff; }
+  .btn:disabled { opacity: .5; }
+  .note { font-size: 13px; color: rgba(255,255,255,.6) !important; max-width: 420px; }
+  .logo { width: 84px; height: 84px; border-radius: 22px; margin-bottom: 14px; background: linear-gradient(135deg, #34c759, #0a84ff); display: flex; align-items: center; justify-content: center; font-size: 44px; }
+  .privacy { margin-top: 14px; padding: 10px 14px; border-radius: 12px; background: rgba(52,199,89,.15); color: #b8f5c8 !important; font-size: 14px; max-width: 420px; }
+  #errorScreen { z-index: 40; background: rgba(10,10,12,.97); }
+  #errorIcon { font-size: 44px; margin-bottom: 6px; }
+  #errorDetail { font-size: 11px; color: rgba(255,255,255,.4) !important; word-break: break-all; }
+
+  #preview { z-index: 30; background: #000; justify-content: flex-start; padding-top: calc(var(--safe-top) + 12px); }
+  #previewImg {
+    max-width: 100%; max-height: 62vh; max-height: 62dvh; border-radius: 10px; object-fit: contain;
+    -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto;  /* 允許長按儲存 */
+  }
+  #previewActions { margin-top: 14px; display: flex; flex-direction: column; align-items: center; }
+  #fallbackBox { margin-top: 8px; padding: 12px; border-radius: 12px; background: rgba(255,255,255,.1); max-width: 420px; font-size: 14px; }
+  #fallbackBox a { color: #64d2ff; }
+
+  #toast {
+    position: fixed; left: 50%; top: calc(var(--safe-top) + 120px); transform: translateX(-50%); z-index: 50;
+    background: rgba(0,0,0,.8); padding: 10px 16px; border-radius: 12px; font-size: 14px; max-width: 88%; text-align: center;
+    opacity: 0; transition: opacity .3s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
+
+  #rotateHint { display: none; }
+  @media (orientation: landscape) and (max-height: 500px) {
+    #rotateHint { display: flex; z-index: 60; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ===================== 取景主畫面 ===================== -->
+<div id="app" class="hidden">
+  <!-- iOS Safari 必須 playsinline + muted 才能在頁內自動播放 -->
+  <video id="cam" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+  <div id="flash"></div>
+
+  <div id="topbar">
+    <div class="seg" id="templateSeg">
+      <button data-key="closeup">臉部特寫</button>
+      <button data-key="half">半身</button>
+      <button data-key="full">全身<span class="beta">測試版</span></button>
+    </div>
+    <div id="privacyBadge">🔒 影像僅在本機處理，不會上傳</div>
+    <div id="templateNote" class="hidden">全身模式為測試版：人臉模型為近距離用，距離超過約 2 公尺可能偵測不穩。</div>
+    <div id="level" class="hidden"><div class="ref l"></div><div class="bar" id="levelBar"></div><div class="ref r"></div></div>
+    <div id="levelWarn" class="hidden"></div>
+    <button id="motionBtn" class="hidden">點此啟用水平儀</button>
+  </div>
+
+  <div id="guide" class="lost"><span class="gicon">…</span><span class="gtext">準備中…</span></div>
+  <div id="guideSub"></div>
+
+  <div id="bottombar">
+    <button class="sidebtn" id="gridBtn"><b>#</b><span id="gridLabel">格線 開</span></button>
+    <button id="shutter" aria-label="拍照"></button>
+    <button class="sidebtn" id="helpBtn"><b>?</b><span>說明</span></button>
+  </div>
+</div>
+
+<!-- ===================== 起始畫面 ===================== -->
+<div id="startScreen" class="screen">
+  <div class="logo">📷</div>
+  <h1>智慧構圖相機</h1>
+  <p>即時偵測人臉位置，告訴你手機該怎麼移動，<br>幫你拍出構圖漂亮的人像。</p>
+  <ul>
+    <li>三種模板：臉部特寫、半身、全身（測試版）</li>
+    <li>指示以「拍照的人」為主語，例如「手機往左移」</li>
+    <li>到位時會出現綠色勾勾</li>
+  </ul>
+  <button id="startBtn" class="btn primary">開始</button>
+  <p class="note">按下「開始」後，會依序詢問「相機」與「動作感測（水平儀用）」權限，請選擇「允許」。</p>
+  <p class="privacy">🔒 隱私說明：相機影像與人臉偵測<b>全部在你的手機上處理</b>，不會上傳到任何伺服器。只會從 CDN 下載偵測程式與模型檔。</p>
+</div>
+
+<!-- ===================== 錯誤畫面 ===================== -->
+<div id="errorScreen" class="screen hidden">
+  <div id="errorIcon">⚠️</div>
+  <h2 id="errorTitle">發生錯誤</h2>
+  <p id="errorMsg"></p>
+  <ol id="errorTips"></ol>
+  <div id="errorActions"></div>
+  <p id="errorDetail"></p>
+</div>
+
+<!-- ===================== 拍照預覽 ===================== -->
+<div id="preview" class="screen hidden">
+  <img id="previewImg" alt="剛拍的照片">
+  <div id="previewActions">
+    <button id="saveBtn" class="btn primary">儲存到照片</button>
+    <button id="retakeBtn" class="btn ghost">返回重拍</button>
+    <div id="fallbackBox" class="hidden">
+      <p style="margin:0 0 6px">此瀏覽器不支援直接分享檔案，請改用下列方式：</p>
+      <p style="margin:0 0 6px">① <b>長按上方照片</b> →「加入照片」或「儲存影像」</p>
+      <p style="margin:0">② <a id="downloadLink" href="#" download="photo.jpg">下載照片檔案</a>（iPhone 會存到「檔案」App）</p>
+    </div>
+  </div>
+</div>
+
+<!-- 橫向提示 -->
+<div id="rotateHint" class="screen">
+  <div style="font-size:48px">📱</div>
+  <h2>請將手機轉為直式</h2>
+  <p>本相機為直式取景設計。</p>
+</div>
+
+<div id="toast"></div>
+
+<script type="module">
+/* =====================================================================
+ *  智慧構圖相機（網頁版 v1）
+ *  - 純前端單檔，影像只在本機處理，不上傳。
+ *  - MediaPipe Tasks Vision FaceDetector（CDN 載入，CPU delegate）
+ * ===================================================================== */
+
+/* ---------------------------------------------------------------------
+ * 【模板參數 — 可調整區】
+ * 所有數值皆為「正規化」數值（相對於使用者看到的取景畫面，0~1）：
+ *   faceH       : 臉框高 / 畫面高 的目標區間 [最小, 最大]
+ *   center      : 臉框中心的目標位置 {x, y}（x=0.5 為畫面水平中央）
+ *   tol         : 臉中心可容許的偏差 {x, y}（在 center ± tol 內視為到位）
+ *   headroomMin : 頭頂（估計值）距畫面上緣的最小留白
+ *   footLineY   : （僅全身）腳底參考線位置，腳應落在此線之上
+ * 調整方式：直接改下面的數字即可，不需改其他程式。
+ * --------------------------------------------------------------------- */
+const TEMPLATES = {
+  closeup: {
+    label: '臉部特寫',
+    faceH: [0.35, 0.45],          // 臉高 35%–45%
+    center: { x: 0.5, y: 0.37 },  // 臉中心 y 約 37%
+    tol: { x: 0.05, y: 0.04 },
+    headroomMin: 0.02,
+  },
+  half: {
+    label: '半身',
+    faceH: [0.14, 0.20],          // 臉高 14%–20%
+    center: { x: 0.5, y: 0.25 },  // 臉中心 y 約 25%
+    tol: { x: 0.05, y: 0.035 },
+    headroomMin: 0.05,
+  },
+  full: {
+    label: '全身',
+    beta: true,                   // 測試版
+    faceH: [0.06, 0.08],          // 臉高 6%–8%
+    center: { x: 0.5, y: 0.12 },  // 臉中心 y 約 12%
+    tol: { x: 0.05, y: 0.03 },
+    headroomMin: 0.03,
+    footLineY: 0.92,              // 腳底參考線（畫面 92% 高度處）
+    bodyToFaceBox: 10.0,          // 估計身高 ≈ 臉框高 × 此倍數（用於顯示預估腳底）
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * 【判斷與平滑參數 — 可調整區】
+ * --------------------------------------------------------------------- */
+const DETECT_FPS = 12;                 // 偵測頻率（約 12fps 節流）
+const DETECT_INTERVAL = 1000 / DETECT_FPS;
+const EMA_ALPHA = 0.4;                 // 人臉位置/大小的 EMA 平滑係數（越小越穩、越慢）
+const HEAD_TOP_EXTRA = 0.35;           // 臉框上緣再往上 (臉框高×此值) 視為頭頂（含頭髮）
+const OK_ENTER = 0.85;                 // 遲滯：所有誤差 ≤ 0.85 倍容許值才「進入」到位
+const OK_EXIT = 1.15;                  // 遲滯：任一誤差 > 1.15 倍容許值才「離開」到位
+const OK_ENTER_FRAMES = 3;             // 需連續幾次偵測都符合才顯示到位
+const INSTR_SWITCH_FRAMES = 3;         // 指示文字需連續幾次相同才切換（避免閃爍）
+const SIZE_REL_TOL = 0.15;             // 臉大小超出區間時，每 15% 相對誤差算 1 單位
+const WEIGHT = { size: 1.2, x: 1.0, y: 1.0, headroom: 1.0 }; // 指示排序權重
+const FACE_LOST_MS = 700;              // 超過此時間沒偵測到臉 → 顯示「找不到人臉」
+const FACE_LOST_TIPS_MS = 4000;        // 超過此時間 → 顯示詳細建議
+const LEVEL_WARN_DEG = 3.0;            // 水平儀：歪超過 3° 提醒
+const LEVEL_CLEAR_DEG = 2.0;           // 水平儀：回到 2° 內才取消提醒（遲滯）
+const LEVEL_SIGN = 1;                  // 若實機發現水平儀旋轉方向相反，改成 -1
+
+/* ---------------------------------------------------------------------
+ * 外部資源（皆為免註冊、免金鑰的公開 CDN）
+ * --------------------------------------------------------------------- */
+const TV_VERSION = '0.10.14';
+const TV_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TV_VERSION}`;
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+
+/* ===================================================================== */
+const $ = (s) => document.querySelector(s);
+const video = $('#cam');
+const overlay = $('#overlay');
+const octx = overlay.getContext('2d');
+
+const state = {
+  stream: null,
+  detector: null,
+  modelStatus: 'idle',     // idle | loading | ready | failed | skipped
+  template: 'closeup',
+  grid: true,
+  running: false,
+  lastDetect: 0,
+  lastTs: 0,
+  detectErrors: 0,
+  face: null,              // 平滑後的人臉 {cx, cy, h, w}（正規化）
+  lastFaceTime: 0,
+  ok: false,
+  okStreak: 0,
+  instr: null,             // 目前顯示的指示 key
+  instrCand: null,
+  instrCandCount: 0,
+  roll: null,              // 平滑後的手機傾斜角（度，順時針為正）
+  rollSrc: null,           // 'motion' | 'orientation'
+  lastMotionTime: 0,
+  levelWarn: false,
+  motionAttached: false,
+  previewing: false,
+  photoFile: null,
+  photoURL: null,
+  startedAt: 0,
+};
+
+try {
+  const saved = localStorage.getItem('scc_template');
+  if (saved && TEMPLATES[saved]) state.template = saved;
+  if (localStorage.getItem('scc_grid') === '0') state.grid = false;
+} catch (_) {}
+
+/* ---------------------------------------------------------------------
+ * 指示文字（以拍攝者為主語）
+ * --------------------------------------------------------------------- */
+const INSTR = {
+  left:   { icon: '←', text: '手機往左移' },
+  right:  { icon: '→', text: '手機往右移' },
+  closer: { icon: '＋', text: '走近一點' },
+  back:   { icon: '－', text: '退後一點' },
+  up:     { icon: '↑', text: '手機舉高一點' },
+  down:   { icon: '↓', text: '手機放低一點' },
+};
+
+/* ===================================================================== *
+ *  錯誤顯示
+ * ===================================================================== */
+function showError({ icon = '⚠️', title, msg, tips = [], actions = [], detail = '' }) {
+  $('#errorIcon').textContent = icon;
+  $('#errorTitle').textContent = title;
+  $('#errorMsg').textContent = msg;
+  const ol = $('#errorTips');
+  ol.innerHTML = '';
+  tips.forEach((t) => { const li = document.createElement('li'); li.textContent = t; ol.appendChild(li); });
+  ol.classList.toggle('hidden', tips.length === 0);
+  const box = $('#errorActions');
+  box.innerHTML = '';
+  actions.forEach((a, i) => {
+    const b = document.createElement('button');
+    b.className = 'btn ' + (i === 0 ? 'primary' : 'ghost');
+    b.textContent = a.label;
+    b.onclick = () => { hideError(); a.fn(); };
+    box.appendChild(b);
+  });
+  $('#errorDetail').textContent = detail ? `（技術訊息：${detail}）` : '';
+  $('#errorScreen').classList.remove('hidden');
+}
+function hideError() { $('#errorScreen').classList.add('hidden'); }
+
+let toastTimer = 0;
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+const reload = () => location.reload();
+const isInAppBrowser = /Line\/|FBAN|FBAV|Instagram|MicroMessenger|KAKAOTALK/i.test(navigator.userAgent);
+
+/* 環境檢查：HTTPS 與 getUserMedia 支援 */
+function checkEnvironment() {
+  if (!window.isSecureContext) {
+    showError({
+      icon: '🔒',
+      title: '需要 HTTPS 安全連線',
+      msg: `瀏覽器只允許在 HTTPS 網址使用相機，目前網址是「${location.protocol}//${location.host || '本機檔案'}」。`,
+      tips: [
+        '請改用 https:// 開頭的網址開啟（例如 GitHub Pages 的 https://你的帳號.github.io/...）。',
+        '不要直接用 file:// 開啟本機檔案。',
+        '開發測試時可用 http://localhost，或任何提供 HTTPS 的靜態伺服器。',
+      ],
+      actions: [{ label: '重新整理', fn: reload }],
+    });
+    return false;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showError({
+      icon: '📵',
+      title: '此瀏覽器無法使用相機',
+      msg: '目前的瀏覽器不支援網頁相機功能。',
+      tips: [
+        isInAppBrowser
+          ? '你正在 LINE / Facebook / Instagram 等 App 的內建瀏覽器中，請點右上角選單 →「以 Safari 開啟」。'
+          : '請用 iPhone 內建的 Safari 開啟此網址。',
+        '請將 iOS 更新到 16.4 以上版本。',
+      ],
+      actions: [{ label: '重新整理', fn: reload }],
+    });
+    return false;
+  }
+  return true;
+}
+
+/* 相機錯誤 → 繁中說明 + 下一步建議 */
+function showCameraError(e) {
+  const name = (e && e.name) || 'Error';
+  const detail = `${name}: ${(e && e.message) || ''}`;
+  const retry = { label: '再試一次', fn: () => startFlow() };
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    showError({
+      icon: '🚫',
+      title: '相機權限被拒絕',
+      msg: '沒有相機權限就無法取景。請依下列步驟開啟權限後再試：',
+      tips: [
+        '點 Safari 網址列左側的「大小」(aA) 圖示 →「網站設定」→「相機」→ 選「允許」。',
+        '或到 iPhone「設定」→「Safari」→「相機」→ 改為「詢問」或「允許」。',
+        '設定完成後回到這裡，按「重新整理」。',
+        isInAppBrowser ? '若在 LINE / FB 內建瀏覽器中，請改用 Safari 開啟。' : '若仍無法使用，請關閉此分頁後重新開啟網址。',
+      ],
+      actions: [{ label: '重新整理', fn: reload }, retry],
+      detail,
+    });
+  } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    showError({
+      icon: '📷',
+      title: '找不到相機',
+      msg: '這台裝置似乎沒有可用的相機。',
+      tips: ['請確認是在手機上開啟。', '若使用電腦，請確認已接上攝影機。'],
+      actions: [retry],
+      detail,
+    });
+  } else if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+    showError({
+      icon: '⏳',
+      title: '相機正在被使用中',
+      msg: '相機可能被其他 App 或分頁佔用，暫時無法開啟。',
+      tips: ['關閉其他正在使用相機的 App（例如相機、FaceTime、視訊通話）。', '關閉其他開著此網站的分頁。', '然後按「再試一次」。'],
+      actions: [retry, { label: '重新整理', fn: reload }],
+      detail,
+    });
+  } else if (name === 'SecurityError') {
+    showError({
+      icon: '🔒',
+      title: '安全性限制，無法開啟相機',
+      msg: '瀏覽器因安全性設定阻擋了相機。',
+      tips: ['請確認網址為 https:// 開頭。', '若此頁被嵌在其他網站中，請直接開啟本頁網址。', '在「螢幕使用時間」內容限制中確認相機未被停用。'],
+      actions: [{ label: '重新整理', fn: reload }],
+      detail,
+    });
+  } else {
+    showError({
+      title: '無法啟動相機',
+      msg: '啟動相機時發生未預期的錯誤。',
+      tips: ['請重新整理頁面再試。', '請確認使用 Safari 並將 iOS 更新到最新版本。'],
+      actions: [retry, { label: '重新整理', fn: reload }],
+      detail,
+    });
+  }
+}
+
+/* ===================================================================== *
+ *  相機
+ * ===================================================================== */
+function stopStream() {
+  if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+  state.stream = null;
+}
+
+async function startCamera() {
+  stopStream();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+  } catch (e) {
+    if (e && (e.name === 'OverconstrainedError' || e.name === 'ConstraintNotSatisfiedError')) {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment' } });
+    } else {
+      throw e;
+    }
+  }
+  state.stream = stream;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('muted', '');
+  video.muted = true;
+  video.srcObject = stream;
+  if (!video.videoWidth) {
+    await new Promise((res) => {
+      const done = () => { video.removeEventListener('loadedmetadata', done); res(); };
+      video.addEventListener('loadedmetadata', done);
+      setTimeout(done, 3000);
+    });
+  }
+  try { await video.play(); } catch (_) { /* autoplay muted 通常不會失敗 */ }
+  stream.getVideoTracks().forEach((t) => {
+    t.addEventListener('ended', () => {
+      if (document.visibilityState === 'visible' && !state.previewing) restartCameraQuietly();
+    });
+  });
+}
+
+async function restartCameraQuietly() {
+  try { await startCamera(); }
+  catch (e) { showCameraError(e); }
+}
+
+/* ===================================================================== *
+ *  動作感測（水平儀）
+ * ===================================================================== */
+async function requestMotion() {
+  const DOE = window.DeviceOrientationEvent;
+  if (!DOE) { setLevelUnavailable(); return; }
+  if (typeof DOE.requestPermission === 'function') {
+    try {
+      const r = await DOE.requestPermission();
+      if (r === 'granted') {
+        // iOS：同一組「動作與方向」權限，順便嘗試 DeviceMotion（失敗可忽略）
+        try {
+          if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') {
+            await DeviceMotionEvent.requestPermission();
+          }
+        } catch (_) {}
+        attachMotion();
+      } else {
+        showMotionButton(true);
+      }
+    } catch (e) {
+      // 多半是「需要使用者手勢」（相機權限對話框耗掉了點擊），改由按鈕觸發
+      showMotionButton(false);
+    }
+  } else {
+    attachMotion();
+  }
+}
+
+function showMotionButton(denied) {
+  const b = $('#motionBtn');
+  b.classList.remove('hidden');
+  if (denied) {
+    b.textContent = '水平儀未啟用（動作權限被拒）';
+    b.onclick = () => {
+      showError({
+        icon: '🧭',
+        title: '動作感測權限被拒',
+        msg: '水平儀需要「動作與方向」權限。不開啟也可以正常拍照，只是不會有水平提醒。',
+        tips: [
+          'iOS 會記住這次的拒絕。請關閉此分頁後重新開啟網址，再按「允許」。',
+          '若仍不再詢問：iPhone「設定」→「Safari」→「進階」→「網站資料」中刪除本網站資料後再開啟。',
+        ],
+        actions: [{ label: '再問一次', fn: () => requestMotionFromButton() }, { label: '先不用，繼續拍照', fn: () => {} }],
+      });
+    };
+  } else {
+    b.textContent = '點此啟用水平儀';
+    b.onclick = requestMotionFromButton;
+  }
+}
+
+async function requestMotionFromButton() {
+  const DOE = window.DeviceOrientationEvent;
+  try {
+    const r = await DOE.requestPermission();
+    if (r === 'granted') {
+      $('#motionBtn').classList.add('hidden');
+      attachMotion();
+      toast('水平儀已啟用');
+    } else {
+      showMotionButton(true);
+      toast('動作感測權限被拒，水平儀無法使用（不影響拍照）');
+    }
+  } catch (e) {
+    toast('無法啟用水平儀：' + (e.message || e.name));
+  }
+}
+
+function setLevelUnavailable() {
+  $('#level').classList.add('hidden');
+}
+
+function attachMotion() {
+  if (state.motionAttached) return;
+  state.motionAttached = true;
+  // 優先使用重力向量（devicemotion），沒有時改用 deviceorientation 推算
+  window.addEventListener('devicemotion', onMotion);
+  window.addEventListener('deviceorientation', onOrientation);
+  setTimeout(() => {
+    if (state.roll === null && !state.lastMotionTime) {
+      toast('沒有收到動作感測資料，水平儀暫不可用');
+    }
+  }, 2500);
+}
+
+function updateRoll(raw) {
+  if (raw === null) { state.roll = null; return; }
+  raw *= LEVEL_SIGN;
+  if (state.roll === null) state.roll = raw;
+  else state.roll += 0.25 * (raw - state.roll);
+}
+
+/* 重力向量 → roll。iOS 與 Android 的正負號慣例相反，
+ * 直式握持時 y 分量必為重力主方向，因此 y<0 時整體取反，統一成 W3C 慣例。 */
+function onMotion(e) {
+  const g = e.accelerationIncludingGravity;
+  if (!g || g.x === null || g.y === null) return;
+  let gx = g.x, gy = g.y;
+  if (gy < 0) { gx = -gx; gy = -gy; }
+  state.lastMotionTime = performance.now();
+  state.rollSrc = 'motion';
+  if (Math.hypot(gx, gy) < 4) { updateRoll(null); return; } // 手機接近平放，水平儀無意義
+  updateRoll(Math.atan2(-gx, gy) * 180 / Math.PI);
+}
+
+/* 備援：由 beta/gamma 推算重力在螢幕平面上的分量
+ * up = (-sinγ·cosβ, sinβ, cosγ·cosβ) → roll = atan2(sinγ·cosβ, sinβ) */
+function onOrientation(e) {
+  if (performance.now() - state.lastMotionTime < 500) return; // 有 devicemotion 就不用這個
+  if (e.beta === null || e.gamma === null) return;
+  const b = e.beta * Math.PI / 180, gm = e.gamma * Math.PI / 180;
+  const x = -Math.sin(gm) * Math.cos(b);
+  const y = Math.sin(b);
+  state.rollSrc = 'orientation';
+  if (Math.hypot(x, y) < 0.4 || y < 0) { updateRoll(null); return; }
+  updateRoll(Math.atan2(-x, y) * 180 / Math.PI);
+}
+
+function renderLevel() {
+  const lv = $('#level');
+  const warn = $('#levelWarn');
+  if (state.roll === null || !Number.isFinite(state.roll)) {
+    lv.classList.add('hidden');
+    warn.classList.add('hidden');
+    state.levelWarn = false;
+    return;
+  }
+  lv.classList.remove('hidden');
+  const r = state.roll;
+  const abs = Math.abs(r);
+  // 水平儀的線永遠代表真實水平線：手機順時針歪 r 度 → 線逆時針轉 r 度
+  $('#levelBar').style.transform = `rotate(${(-r).toFixed(1)}deg)`;
+  if (!state.levelWarn && abs > LEVEL_WARN_DEG) state.levelWarn = true;
+  else if (state.levelWarn && abs < LEVEL_CLEAR_DEG) state.levelWarn = false;
+  lv.classList.toggle('good', abs < 1);
+  lv.classList.toggle('bad', state.levelWarn);
+  if (state.levelWarn) {
+    warn.textContent = `手機歪了 ${abs.toFixed(1)}°，請轉正`;
+    warn.classList.remove('hidden');
+  } else {
+    warn.classList.add('hidden');
+  }
+}
+
+/* ===================================================================== *
+ *  人臉模型
+ * ===================================================================== */
+function withTimeout(p, ms, label) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(label + ' 逾時')), ms))]);
+}
+
+async function loadModel() {
+  if (state.modelStatus === 'loading' || state.modelStatus === 'ready') return;
+  state.modelStatus = 'loading';
+  try {
+    const vision = await withTimeout(import(`${TV_BASE}/vision_bundle.mjs`), 25000, '程式庫下載');
+    const fileset = await withTimeout(vision.FilesetResolver.forVisionTasks(`${TV_BASE}/wasm`), 25000, 'WASM 載入');
+    state.detector = await withTimeout(
+      vision.FaceDetector.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        minDetectionConfidence: 0.5,
+      }),
+      30000, '模型載入'
+    );
+    state.modelStatus = 'ready';
+    state.lastFaceTime = performance.now();
+    toast('人臉偵測已就緒');
+  } catch (e) {
+    console.error(e);
+    state.modelStatus = 'failed';
+    showModelError(e);
+  }
+}
+
+function showModelError(e) {
+  showError({
+    icon: '🧩',
+    title: '人臉偵測模型載入失敗',
+    msg: '無法下載或啟動人臉偵測模型，因此暫時無法提供構圖指示（相機仍可正常拍照）。',
+    tips: [
+      '請確認網路連線正常（Wi‑Fi 或行動數據），然後按「重新載入模型」。',
+      '若有安裝廣告/內容阻擋器，請暫時對本網站停用（需能連到 cdn.jsdelivr.net 與 storage.googleapis.com）。',
+      '請將 iOS 更新到 16.4 以上版本（需要 WebAssembly 支援）。',
+      '若仍失敗，可先按「先直接拍照」，不使用構圖輔助。',
+    ],
+    actions: [
+      { label: '重新載入模型', fn: () => { state.modelStatus = 'idle'; loadModel(); } },
+      { label: '先直接拍照', fn: () => { state.modelStatus = 'skipped'; } },
+    ],
+    detail: (e && (e.message || e.name)) || '',
+  });
+}
+
+/* ===================================================================== *
+ *  座標換算：video 原始像素 → 使用者看到的取景畫面（object-fit: cover）
+ * ===================================================================== */
+function getViewMapping() {
+  const W = video.clientWidth || window.innerWidth;
+  const H = video.clientHeight || window.innerHeight;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const s = Math.max(W / vw, H / vh);
+  const ox = (W - vw * s) / 2;
+  const oy = (H - vh * s) / 2;
+  return { W, H, vw, vh, s, ox, oy };
+}
+
+/* ===================================================================== *
+ *  偵測 + 判斷
+ * ===================================================================== */
+function detect(now) {
+  let res;
+  const ts = Math.max(now, state.lastTs + 1); // detectForVideo 需要遞增時間戳
+  state.lastTs = ts;
+  try {
+    res = state.detector.detectForVideo(video, ts);
+    state.detectErrors = 0;
+  } catch (e) {
+    console.warn(e);
+    if (++state.detectErrors > 15) {
+      state.modelStatus = 'failed';
+      state.detector = null;
+      showModelError(e);
+    }
+    return;
+  }
+  const dets = (res && res.detections) || [];
+  if (!dets.length) return;
+
+  // 取面積最大的人臉（通常是主角）
+  let best = null, bestArea = 0;
+  for (const d of dets) {
+    const b = d.boundingBox;
+    if (!b) continue;
+    const a = b.width * b.height;
+    if (a > bestArea) { bestArea = a; best = b; }
+  }
+  if (!best) return;
+
+  const m = getViewMapping();
+  const x = (best.originX * m.s + m.ox) / m.W;
+  const y = (best.originY * m.s + m.oy) / m.H;
+  const w = (best.width * m.s) / m.W;
+  const h = (best.height * m.s) / m.H;
+  const meas = { cx: x + w / 2, cy: y + h / 2, w, h };
+
+  // EMA 平滑
+  if (!state.face || now - state.lastFaceTime > 500) {
+    state.face = meas;
+  } else {
+    for (const k of ['cx', 'cy', 'w', 'h']) state.face[k] += EMA_ALPHA * (meas[k] - state.face[k]);
+  }
+  state.lastFaceTime = now;
+  evaluate();
+}
+
+/* 計算各項誤差分數：≤1 表示在容許區間內，>1 表示超出 */
+function computeScores(f, t) {
+  const [hMin, hMax] = t.faceH;
+  const hMid = (hMin + hMax) / 2, hHalf = (hMax - hMin) / 2;
+  let size;
+  if (f.h < hMin) size = 1 + (hMin - f.h) / (hMin * SIZE_REL_TOL);
+  else if (f.h > hMax) size = 1 + (f.h - hMax) / (hMax * SIZE_REL_TOL);
+  else size = Math.abs(f.h - hMid) / hHalf;
+
+  const dx = f.cx - t.center.x;
+  const dy = f.cy - t.center.y;
+  const headTop = f.cy - f.h / 2 - f.h * HEAD_TOP_EXTRA;
+  const headroom = headTop >= t.headroomMin ? 0 : 1 + (t.headroomMin - headTop) / 0.02;
+
+  return {
+    size, sizeDir: f.h < hMid ? 'closer' : 'back',
+    x: Math.abs(dx) / t.tol.x, xDir: dx < 0 ? 'left' : 'right',   // 臉偏左 → 手機往左移
+    y: Math.abs(dy) / t.tol.y, yDir: dy < 0 ? 'up' : 'down',      // 臉偏上 → 手機舉高
+    headroom,
+  };
+}
+
+function evaluate() {
+  const t = TEMPLATES[state.template];
+  const s = computeScores(state.face, t);
+  const maxScore = Math.max(s.size, s.x, s.y, s.headroom);
+
+  // 到位判斷（含遲滯）
+  if (state.ok) {
+    if (maxScore > OK_EXIT) { state.ok = false; state.okStreak = 0; }
+  } else {
+    if (maxScore <= OK_ENTER) {
+      if (++state.okStreak >= OK_ENTER_FRAMES) state.ok = true;
+    } else {
+      state.okStreak = 0;
+    }
+  }
+
+  // 找出最重要的一句指示（依加權誤差排序）
+  const cands = [];
+  if (s.size > 1) cands.push({ key: s.sizeDir, v: s.size * WEIGHT.size });
+  if (s.x > 1) cands.push({ key: s.xDir, v: s.x * WEIGHT.x });
+  if (s.y > 1) cands.push({ key: s.yDir, v: s.y * WEIGHT.y });
+  if (s.headroom > 1) cands.push({ key: 'up', v: s.headroom * WEIGHT.headroom });
+  cands.sort((a, b) => b.v - a.v);
+  const cand = cands.length ? cands[0].key : null;
+
+  // 指示切換防閃爍：目前指示已不成立 → 立即換；否則候選需連續出現數次
+  const currentStillValid = state.instr && cands.some((c) => c.key === state.instr);
+  if (cand !== state.instr) {
+    if (cand === state.instrCand) state.instrCandCount++;
+    else { state.instrCand = cand; state.instrCandCount = 1; }
+    if (!currentStillValid || state.instrCandCount >= INSTR_SWITCH_FRAMES) {
+      state.instr = cand;
+      state.instrCand = null;
+      state.instrCandCount = 0;
+    }
+  } else {
+    state.instrCand = null;
+    state.instrCandCount = 0;
+  }
+}
+
+/* ===================================================================== *
+ *  UI：指示文字
+ * ===================================================================== */
+let lastGuideKey = '';
+function setGuide(cls, icon, text, sub = '') {
+  const key = cls + '|' + icon + '|' + text + '|' + sub;
+  if (key === lastGuideKey) return;
+  lastGuideKey = key;
+  const g = $('#guide');
+  g.className = cls;
+  g.querySelector('.gicon').textContent = icon;
+  g.querySelector('.gtext').textContent = text;
+  $('#guideSub').textContent = sub;
+}
+
+function renderGuide(now) {
+  const shutter = $('#shutter');
+  if (state.modelStatus === 'loading' || state.modelStatus === 'idle') {
+    setGuide('lost', '…', '人臉偵測載入中…', '首次載入約需數秒，載入前仍可直接拍照');
+    shutter.classList.remove('ready');
+    return;
+  }
+  if (state.modelStatus === 'failed' || state.modelStatus === 'skipped') {
+    setGuide('lost', '!', '構圖輔助未啟用', '可直接按快門拍照；重新整理頁面可再試載入模型');
+    shutter.classList.remove('ready');
+    return;
+  }
+  const lostFor = now - state.lastFaceTime;
+  if (!state.face || lostFor > FACE_LOST_MS) {
+    state.face = lostFor > FACE_LOST_MS ? null : state.face;
+    state.ok = false; state.okStreak = 0; state.instr = null;
+    shutter.classList.remove('ready');
+    let sub = '';
+    if (lostFor > FACE_LOST_TIPS_MS) {
+      sub = '建議：把鏡頭對準對方臉部・確認光線充足・請對方面向鏡頭、勿遮住臉（口罩/帽沿）';
+      if (state.template === 'full') sub += '・全身測試版距離太遠時可能偵測不到，可先改用「半身」';
+    }
+    setGuide('lost', '?', '找不到人臉', sub);
+    return;
+  }
+  if (state.ok) {
+    setGuide('ok', '✓', '已找到最佳角度，開始拍照吧');
+    shutter.classList.add('ready');
+    return;
+  }
+  shutter.classList.remove('ready');
+  if (state.instr && INSTR[state.instr]) {
+    const it = INSTR[state.instr];
+    setGuide('move', it.icon, it.text, '讓臉移到虛線圓圈內，大小介於兩圈之間');
+  } else {
+    setGuide('move', '◎', '快到了，保持穩定…');
+  }
+}
+
+/* ===================================================================== *
+ *  UI：畫面疊加（格線、目標圓圈、人臉框、腳底線）
+ * ===================================================================== */
+function resizeOverlay() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const W = overlay.clientWidth, H = overlay.clientHeight;
+  const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+  if (overlay.width !== pw || overlay.height !== ph) {
+    overlay.width = pw; overlay.height = ph;
+  }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { W, H };
+}
+
+function draw() {
+  const { W, H } = resizeOverlay();
+  octx.clearRect(0, 0, W, H);
+  const t = TEMPLATES[state.template];
+  const okColor = '#34c759', warnColor = '#ffcc00';
+
+  // 三分線格線
+  if (state.grid) {
+    octx.strokeStyle = 'rgba(255,255,255,0.45)';
+    octx.lineWidth = 1;
+    octx.beginPath();
+    for (const f of [1 / 3, 2 / 3]) {
+      octx.moveTo(W * f, 0); octx.lineTo(W * f, H);
+      octx.moveTo(0, H * f); octx.lineTo(W, H * f);
+    }
+    octx.stroke();
+  }
+
+  // 目標圓圈：中心 = 臉中心目標位置；內外圈 = 臉大小區間
+  const tx = t.center.x * W, ty = t.center.y * H;
+  const rMin = (t.faceH[0] * H) / 2, rMax = (t.faceH[1] * H) / 2;
+  const tc = state.ok ? okColor : 'rgba(255,255,255,0.9)';
+  octx.fillStyle = state.ok ? 'rgba(52,199,89,0.18)' : 'rgba(255,255,255,0.10)';
+  octx.beginPath();
+  octx.arc(tx, ty, rMax, 0, Math.PI * 2);
+  octx.arc(tx, ty, rMin, 0, Math.PI * 2, true);
+  octx.fill();
+  octx.setLineDash([6, 6]);
+  octx.lineWidth = 2;
+  octx.strokeStyle = tc;
+  octx.beginPath(); octx.arc(tx, ty, rMax, 0, Math.PI * 2); octx.stroke();
+  octx.beginPath(); octx.arc(tx, ty, rMin, 0, Math.PI * 2); octx.stroke();
+  octx.setLineDash([]);
+  octx.beginPath();
+  octx.moveTo(tx - 8, ty); octx.lineTo(tx + 8, ty);
+  octx.moveTo(tx, ty - 8); octx.lineTo(tx, ty + 8);
+  octx.stroke();
+
+  // 全身：腳底參考線
+  if (t.footLineY) {
+    const fy = t.footLineY * H;
+    octx.strokeStyle = 'rgba(255,204,0,0.95)';
+    octx.lineWidth = 2;
+    octx.setLineDash([10, 6]);
+    octx.beginPath(); octx.moveTo(W * 0.08, fy); octx.lineTo(W * 0.92, fy); octx.stroke();
+    octx.setLineDash([]);
+    octx.font = '600 13px -apple-system, "PingFang TC", sans-serif';
+    octx.fillStyle = 'rgba(255,204,0,0.95)';
+    octx.textAlign = 'center';
+    octx.fillText('腳底參考線（腳要在此線之上）', W / 2, fy - 8);
+  }
+
+  // 人臉框
+  const f = state.face;
+  if (f && state.modelStatus === 'ready') {
+    const fx = (f.cx - f.w / 2) * W, fy = (f.cy - f.h / 2) * H;
+    const fw = f.w * W, fh = f.h * H;
+    const col = state.ok ? okColor : warnColor;
+    octx.strokeStyle = col;
+    octx.lineWidth = 3;
+    roundRect(octx, fx, fy, fw, fh, Math.min(fw, fh) * 0.15);
+    octx.stroke();
+
+    // 臉中心 → 目標的引導線
+    if (!state.ok) {
+      const cx = f.cx * W, cy = f.cy * H;
+      octx.strokeStyle = 'rgba(255,204,0,0.8)';
+      octx.lineWidth = 2;
+      octx.setLineDash([4, 5]);
+      octx.beginPath(); octx.moveTo(cx, cy); octx.lineTo(tx, ty); octx.stroke();
+      octx.setLineDash([]);
+      octx.fillStyle = col;
+      octx.beginPath(); octx.arc(cx, cy, 4, 0, Math.PI * 2); octx.fill();
+    }
+
+    // 全身：預估腳底位置
+    if (t.footLineY && t.bodyToFaceBox) {
+      const headTop = f.cy - f.h / 2 - f.h * HEAD_TOP_EXTRA;
+      const footY = (headTop + f.h * t.bodyToFaceBox) * H;
+      if (footY > 0 && footY < H * 1.5) {
+        const yy = Math.min(footY, H - 4);
+        octx.strokeStyle = 'rgba(255,255,255,0.8)';
+        octx.lineWidth = 2;
+        octx.beginPath(); octx.moveTo(f.cx * W - 40, yy); octx.lineTo(f.cx * W + 40, yy); octx.stroke();
+        octx.font = '12px -apple-system, "PingFang TC", sans-serif';
+        octx.fillStyle = 'rgba(255,255,255,0.85)';
+        octx.textAlign = 'left';
+        octx.fillText(footY > H ? '預估腳底（超出畫面）' : '預估腳底', f.cx * W + 46, yy + 4);
+      }
+    }
+  }
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+/* ===================================================================== *
+ *  主迴圈
+ * ===================================================================== */
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (state.previewing) return;
+  if (state.detector && state.modelStatus === 'ready' && video.readyState >= 2 && video.videoWidth &&
+      now - state.lastDetect >= DETECT_INTERVAL) {
+    state.lastDetect = now;
+    detect(now);
+  }
+  renderGuide(now);
+  renderLevel();
+  draw();
+}
+
+/* ===================================================================== *
+ *  拍照 / 預覽 / 儲存
+ * ===================================================================== */
+function pad(n) { return String(n).padStart(2, '0'); }
+
+async function capture() {
+  if (!video.videoWidth) { toast('相機尚未就緒'); return; }
+  const m = getViewMapping();
+  // 擷取「使用者看到的範圍」，以原始解析度輸出（所見即所得）
+  let sx = -m.ox / m.s, sy = -m.oy / m.s, sw = m.W / m.s, sh = m.H / m.s;
+  sx = Math.max(0, sx); sy = Math.max(0, sy);
+  sw = Math.min(sw, m.vw - sx); sh = Math.min(sh, m.vh - sy);
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw); c.height = Math.round(sh);
+  c.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+
+  const fl = $('#flash');
+  fl.classList.add('on');
+  requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove('on')));
+
+  const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
+  if (!blob) { toast('拍照失敗，請再試一次'); return; }
+  const d = new Date();
+  const name = `smartcam_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.jpg`;
+  // 事先建好 File，讓「儲存到照片」按下時能直接呼叫 share（iOS 需在使用者手勢中同步呼叫）
+  state.photoFile = new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() });
+  if (state.photoURL) URL.revokeObjectURL(state.photoURL);
+  state.photoURL = URL.createObjectURL(blob);
+
+  $('#previewImg').src = state.photoURL;
+  const dl = $('#downloadLink');
+  dl.href = state.photoURL;
+  dl.download = name;
+  $('#fallbackBox').classList.add('hidden');
+  state.previewing = true;
+  $('#preview').classList.remove('hidden');
+}
+
+function canShareFile(file) {
+  try { return !!(navigator.canShare && navigator.share && navigator.canShare({ files: [file] })); }
+  catch (_) { return false; }
+}
+
+async function savePhoto() {
+  const file = state.photoFile;
+  if (!file) return;
+  if (canShareFile(file)) {
+    try {
+      await navigator.share({ files: [file] });
+      toast('若尚未儲存，請在分享選單中選「儲存影像」');
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return; // 使用者取消分享
+      console.warn(e);
+    }
+  }
+  $('#fallbackBox').classList.remove('hidden');
+}
+
+function retake() {
+  $('#preview').classList.add('hidden');
+  state.previewing = false;
+  state.face = null; state.ok = false; state.okStreak = 0; state.instr = null;
+  state.lastFaceTime = performance.now();
+  const track = state.stream && state.stream.getVideoTracks()[0];
+  if (!track || track.readyState === 'ended') restartCameraQuietly();
+  else video.play().catch(() => {});
+}
+
+/* ===================================================================== *
+ *  模板 / 格線 / 說明
+ * ===================================================================== */
+function applyTemplate(key) {
+  if (!TEMPLATES[key]) return;
+  state.template = key;
+  document.querySelectorAll('#templateSeg button').forEach((b) => b.classList.toggle('active', b.dataset.key === key));
+  $('#templateNote').classList.toggle('hidden', !TEMPLATES[key].beta);
+  state.ok = false; state.okStreak = 0; state.instr = null; state.instrCand = null;
+  try { localStorage.setItem('scc_template', key); } catch (_) {}
+}
+
+function applyGrid() {
+  $('#gridLabel').textContent = state.grid ? '格線 開' : '格線 關';
+  try { localStorage.setItem('scc_grid', state.grid ? '1' : '0'); } catch (_) {}
+}
+
+document.querySelectorAll('#templateSeg button').forEach((b) => {
+  b.addEventListener('click', () => applyTemplate(b.dataset.key));
+});
+$('#gridBtn').addEventListener('click', () => { state.grid = !state.grid; applyGrid(); });
+$('#shutter').addEventListener('click', capture);
+$('#saveBtn').addEventListener('click', savePhoto);
+$('#retakeBtn').addEventListener('click', retake);
+$('#helpBtn').addEventListener('click', () => {
+  showError({
+    icon: '💡',
+    title: '使用說明',
+    msg: '把對方的臉放進虛線圓圈中央，臉的大小落在內外兩圈之間就到位了。',
+    tips: [
+      '黃色框是偵測到的臉，綠色框代表已到位。',
+      '指示以「拍照的你」為主語，例如「手機往左移」就是把手機往左。',
+      '上方水平儀歪超過約 3° 會提醒轉正。',
+      '找不到人臉時，請確認光線充足、對方面向鏡頭。',
+      '🔒 所有影像都只在本機處理，不會上傳。',
+    ],
+    actions: [{ label: '知道了', fn: () => {} }],
+  });
+});
+
+/* 回到前景時檢查相機是否被系統停止 */
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !state.running || state.previewing) return;
+  const track = state.stream && state.stream.getVideoTracks()[0];
+  if (!track || track.readyState === 'ended') restartCameraQuietly();
+  else video.play().catch(() => {});
+});
+
+/* ===================================================================== *
+ *  啟動流程：開始 → 相機權限 → 動作權限 → 載入模型
+ * ===================================================================== */
+async function startFlow() {
+  if (!checkEnvironment()) return;
+  const btn = $('#startBtn');
+  btn.disabled = true;
+  btn.textContent = '啟動相機中…';
+  try {
+    await startCamera();
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = '開始';
+    showCameraError(e);
+    return;
+  }
+  await requestMotion();
+  $('#startScreen').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  if (!state.running) {
+    state.running = true;
+    state.startedAt = performance.now();
+    requestAnimationFrame(loop);
+  }
+  loadModel();
+}
+
+$('#startBtn').addEventListener('click', startFlow);
+applyTemplate(state.template);
+applyGrid();
+
+// 頁面一開啟就先檢查 HTTPS，讓使用者盡早知道問題
+if (!window.isSecureContext) checkEnvironment();
+</script>
+</body>
+</html>
