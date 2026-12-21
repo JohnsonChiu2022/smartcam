@@ -27,6 +27,9 @@
   #app { position: fixed; inset: 0; height: 100dvh; overflow: hidden; background: #000; }
   #cam, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
   #cam { object-fit: cover; }
+  #app.mirrorView #cam { transform: scaleX(-1); }   /* 前鏡頭：預覽像照鏡子 */
+  #autoEditBtn { width: 100%; padding: 11px; border-radius: 12px; font-weight: 700; font-size: 16px; background: linear-gradient(90deg, #ff6fa5, #ff9f6f); color: #fff; }
+  #autoEditNote { font-size: 12px; color: rgba(255,255,255,.75); min-height: 1em; }
   #overlay { pointer-events: none; }
   #topbar {
     position: absolute; left: 0; right: 0; top: 0; padding: calc(var(--safe-top) + 8px) 8px 6px;
@@ -134,8 +137,14 @@
   <div id="countdown" class="hidden"></div>
 
   <div id="topbar">
+    <div class="seg small" id="modeSeg">
+      <button data-m="other">幫別人拍</button>
+      <button data-m="selfie">自拍</button>
+      <button data-m="mirror">對鏡子拍</button>
+    </div>
     <div class="seg" id="styleSeg">
       <button data-k="close">近拍</button>
+      <button data-k="waist">腰上</button>
       <button data-k="half">半身</button>
       <button data-k="full">全身顯腿長</button>
       <button data-k="scene">帶景</button>
@@ -170,9 +179,10 @@
   <h1>網美相機</h1>
   <p>不會拍照也沒關係，跟著一句話的指示移動，<br>拍完一鍵調色、裁成 IG 比例。</p>
   <ul>
-    <li>四種樣子：近拍、半身、全身顯腿長、帶景</li>
+    <li>三種拍法：幫別人拍、前鏡頭自拍、對著鏡子拍</li>
+    <li>幫別人拍有四種樣子：近拍、半身、全身顯腿長、帶景</li>
     <li>按一下連拍 5 張，自動挑最清楚、沒閉眼、構圖最準的一張</li>
-    <li>拍完可選網美濾鏡、背景虛化、4:5／9:16 裁切</li>
+    <li>拍完按「一鍵後製」自動選濾鏡、調亮度和裁切，也可以自己再調</li>
   </ul>
   <button id="startBtn" class="btn primary">開始</button>
   <p class="note">會依序詢問「相機」與「動作感測（水平儀、仰角用）」權限，請選擇「允許」。</p>
@@ -197,6 +207,8 @@
   </div>
   <div id="edPanel">
     <div class="strip" id="thumbs"></div>
+    <button id="autoEditBtn">✨ 一鍵後製</button>
+    <div id="autoEditNote"></div>
     <div class="strip" id="filters"></div>
     <div class="slider"><label>濾鏡強度</label><input id="sStrength" type="range" min="0" max="100" value="80"><span id="vStrength">80</span></div>
     <div class="slider"><label>亮度</label><input id="sExposure" type="range" min="-100" max="100" value="0"><span id="vExposure">0</span></div>
@@ -206,6 +218,7 @@
       <button class="fchip" data-c="45">4:5</button>
       <button class="fchip" data-c="34">3:4</button>
       <button class="fchip" data-c="916">9:16</button>
+      <button class="fchip" id="flipBtn">左右翻轉</button>
       <span style="font-size:11px;color:rgba(255,255,255,.5)">可拖曳照片微調</span>
     </div>
     <div id="edActions">
@@ -225,6 +238,7 @@
  *  取景：MediaPipe Pose Landmarker lite（全身 33 點）
  *  挑圖：清晰度 + 構圖分數 + Face Landmarker 閉眼分數（拍後才跑）
  *  拍後：WebGL 調色、Image Segmenter 背景虛化、比例裁切、水平校正
+ *  構圖數字依據：IG 實測（主題頁 27 張、篠崎泫 10 張、林襄 10 張、李雅英 11 張、李多慧 7 張），見 設計方案.md
  * ===================================================================== */
 
 /* ---------------- 構圖樣子（可調整） ----------------
@@ -251,6 +265,27 @@ const STYLES = {
     '人放在畫面中下方，上面留天空或建築；切在大腿到整個人入鏡都可以',
     '請對方看遠方或邊走邊拍，比較有故事感',
     '手機保持水平，背景的線才不會歪' ] },
+};
+// 自拍用：手臂長度只拍得到腰。數字取自球場攝影師的腰上照（7 張）：眼睛 0.19–0.24、臀部 0.85–0.98
+STYLES.waist = { label: '腰上', eye: 0.24, ref: 'hip', refY: 0.95, refName: '腰', tips: [] };
+
+/* ---------------- 拍法 ----------------
+ * other  ：幫別人拍（後鏡頭），指示講給拿手機的人
+ * selfie ：前鏡頭自拍，預覽左右鏡像，指示講給自己（頭／身體往哪移、手機拿近拿遠）
+ * mirror ：對鏡子用後鏡頭拍，畫面裡是鏡中的自己，指示講「離鏡子近／遠」「往左／右站」
+ */
+const MODES = {
+  other:  { label: '幫別人拍', facing: 'environment', styles: ['close', 'half', 'full', 'scene'] },
+  selfie: { label: '自拍', facing: 'user', mirrorView: true, styles: ['close', 'waist'],
+    instr: { closer: { icon: '＋', text: '手機拿近一點' }, back: { icon: '－', text: '手臂伸直，手機拿遠一點' },
+      left: { icon: '←', text: '身體往你的左邊移' }, right: { icon: '→', text: '身體往你的右邊移' },
+      up: { icon: '↑', text: '手機舉高一點' }, down: { icon: '↓', text: '手機放低一點' } },
+    tips: ['手機舉到比眼睛高一點、稍微往下拍，臉看起來比較小', '手臂伸直，下巴微收、往前一點', '臉朝向窗戶或亮的地方', '看鏡頭，不要看螢幕裡的自己'] },
+  mirror: { label: '對鏡子拍', facing: 'environment', styles: ['half', 'full'],
+    instr: { closer: { icon: '＋', text: '離鏡子近一點' }, back: { icon: '－', text: '離鏡子遠一點' },
+      left: { icon: '→', text: '往右站一點' }, right: { icon: '←', text: '往左站一點' },
+      up: { icon: '↑', text: '手機舉高一點' }, down: { icon: '↓', text: '手機放低一點' } },
+    tips: ['先把鏡子擦乾淨，關掉閃光燈', '手機放在胸口到腰的高度，保持垂直，不要往下拍', '手機別擋住臉，可以放在臉旁或胸前', '身體側一點、一腳在前，腿看起來比較長'] },
 };
 const ASPECTS = { '45': 4 / 5, '916': 9 / 16, '34': 3 / 4 };
 const XPOS = [{ k: 0.5, label: '人在中間' }, { k: 1 / 3, label: '人在左三分' }, { k: 2 / 3, label: '人在右三分' }];
@@ -288,7 +323,7 @@ const isInAppBrowser = /Line\/|FBAN|FBAV|Instagram|MicroMessenger/i.test(navigat
 const reload = () => location.reload();
 const state = {
   stream: null, vision: null, fileset: null, pose: null, face: null, seg: null,
-  modelStatus: 'idle', style: 'half', aspect: '45', xpos: 0, autoShoot: false, grid: true,
+  modelStatus: 'idle', mode: 'other', style: 'half', aspect: '45', xpos: 0, autoShoot: false, grid: true,
   running: false, lastDetect: 0, lastTs: 0, detectErrors: 0,
   lastUI: 0, dirty: true, drawKey: '', detectCost: 0, detectInterval: 0, poseDelegate: '',
   lm: null, lastSeen: 0, metrics: null, ok: false, okStreak: 0, okSince: 0,
@@ -299,12 +334,16 @@ const state = {
 };
 try {
   const s = JSON.parse(localStorage.getItem('wmcam') || '{}');
+  if (MODES[s.mode]) state.mode = s.mode;
   if (STYLES[s.style]) state.style = s.style;
   if (ASPECTS[s.aspect] && s.aspect !== '34') state.aspect = s.aspect;
   if (typeof s.grid === 'boolean') state.grid = s.grid;
 } catch (_) {}
-const persist = () => { try { localStorage.setItem('wmcam', JSON.stringify({ style: state.style, aspect: state.aspect, grid: state.grid })); } catch (_) {} };
+const persist = () => { try { localStorage.setItem('wmcam', JSON.stringify({ mode: state.mode, style: state.style, aspect: state.aspect, grid: state.grid })); } catch (_) {} };
 
+// 前鏡頭的原始畫面和預覽左右相反；「人在左三分」指的是預覽看到的左邊
+const targetX = () => (MODES[state.mode].mirrorView ? 1 - XPOS[state.xpos].k : XPOS[state.xpos].k);
+const instrOf = (k) => (MODES[state.mode].instr && MODES[state.mode].instr[k]) || INSTR[k];
 const INSTR = {
   left: { icon: '←', text: '手機往左移' }, right: { icon: '→', text: '手機往右移' },
   closer: { icon: '＋', text: '走近一點' }, back: { icon: '－', text: '退後一點' },
@@ -366,12 +405,13 @@ async function startCamera() {
   stopStream();
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    const facing = MODES[state.mode].facing;
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
   } catch (e) {
-    if (e && e.name === 'OverconstrainedError') stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment' } });
+    if (e && e.name === 'OverconstrainedError') stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: MODES[state.mode].facing } });
     else throw e;
   }
-  state.stream = stream;
+  state.stream = stream; state.streamFacing = MODES[state.mode].facing;
   video.muted = true; video.setAttribute('playsinline', ''); video.srcObject = stream;
   if (!video.videoWidth) await new Promise((res) => { video.addEventListener('loadedmetadata', res, { once: true }); setTimeout(res, 3000); });
   try { await video.play(); } catch (_) {}
@@ -538,6 +578,7 @@ function measure(L, st) {
   let ref;
   if (st.ref === 'chest') ref = S.y + 0.4 * torso;
   else if (st.ref === 'thigh') ref = H.y + 0.5 * (K.y - H.y);
+  else if (st.ref === 'hip') ref = H.y;
   else ref = F.y;
   const A = (vis(27) || vis(28)) ? mid(27, 28) : null;
   const legIdx = (!Hest && A) ? (A.y - H.y) / torso : null;
@@ -555,7 +596,7 @@ function computeScores(m, st) {
     dy = m.E.y - st.eye;
   }
   const size = Math.abs(Math.log(scale)) / Math.log(1 + TOL.scale);
-  const dx = m.cx - XPOS[state.xpos].k;            // <0：人偏左 → 手機往左
+  const dx = m.cx - targetX();                     // <0：人偏左（原始畫面）→ 手機往左
   return { size, sizeDir: scale > 1 ? 'closer' : 'back', y: Math.abs(dy) / TOL.y, yDir: dy > 0 ? 'down' : 'up',
     x: Math.abs(dx) / TOL.x, xDir: dx < 0 ? 'left' : 'right', scale, dy, dx };
 }
@@ -611,7 +652,7 @@ function setGuide(cls, icon, text, sub) {
   $('#guideSub').textContent = sub || '';
 }
 function currentTip(now) {
-  const tips = STYLES[state.style].tips;
+  const tips = MODES[state.mode].tips || STYLES[state.style].tips;
   if (now - state.tipAt > 4500) { state.tipAt = now; state.tipIdx = (state.tipIdx + 1) % tips.length; }
   return '💡 ' + tips[state.tipIdx % tips.length];
 }
@@ -663,9 +704,9 @@ function renderUI(now) {
     return;
   }
   setDom('#shutter', 'cls:ready', false);
-  const it = state.instr && INSTR[state.instr];
+  const it = state.instr && instrOf(state.instr);
   let sub = currentTip(now);
-  if (st.ref === 'feet' && !m.feetVisible) sub = '要拍到腳，請退後或手機放低';
+  if (st.ref === 'feet' && !m.feetVisible) sub = state.mode === 'mirror' ? '要拍到腳，請離鏡子遠一點' : '要拍到腳，請退後或手機放低';
   if (it) setGuide('move', it.icon, it.text, sub); else setGuide('move', '◎', '快到了，保持穩定…', sub);
 }
 
@@ -697,6 +738,7 @@ function draw() {
   line(st.eye, '眼睛放這裡');
   if (st.flex) line(0.985, '下緣切在大腿到腳底都可以');
   else line(Math.min(st.refY, 0.985), st.refY >= 1 ? `${st.refName}切在底邊` : `${st.refName}放這裡`);
+  const mv = !!MODES[state.mode].mirrorView, X = (x) => (mv ? 1 - x : x) * W;   // 預覽是鏡像時，點位也左右翻
   const tx = XPOS[state.xpos].k * W;
   octx.strokeStyle = 'rgba(255,111,165,0.5)'; octx.lineWidth = 1; octx.setLineDash([3, 6]);
   octx.beginPath(); octx.moveTo(tx, st.eye * H - 30); octx.lineTo(tx, st.eye * H + 30); octx.stroke(); octx.setLineDash([]);
@@ -708,11 +750,11 @@ function draw() {
     octx.strokeStyle = col; octx.lineWidth = 3; octx.globalAlpha = 0.85;
     for (const [a, b] of bones) {
       if (L[a].v < 0.5 || L[b].v < 0.5) continue;
-      octx.beginPath(); octx.moveTo(L[a].x * W, L[a].y * H); octx.lineTo(L[b].x * W, L[b].y * H); octx.stroke();
+      octx.beginPath(); octx.moveTo(X(L[a].x), L[a].y * H); octx.lineTo(X(L[b].x), L[b].y * H); octx.stroke();
     }
     octx.globalAlpha = 1; octx.fillStyle = col;
-    octx.beginPath(); octx.arc(m.E.x * W, m.E.y * H, 6, 0, Math.PI * 2); octx.fill();
-    if (m.ref >= 0 && m.ref <= 1.2) { octx.beginPath(); octx.arc(m.cx * W, Math.min(m.ref, 1) * H, 6, 0, Math.PI * 2); octx.fill(); }
+    octx.beginPath(); octx.arc(X(m.E.x), m.E.y * H, 6, 0, Math.PI * 2); octx.fill();
+    if (m.ref >= 0 && m.ref <= 1.2) { octx.beginPath(); octx.arc(X(m.cx), Math.min(m.ref, 1) * H, 6, 0, Math.PI * 2); octx.fill(); }
   }
   octx.restore();
 }
@@ -731,7 +773,7 @@ async function capture() {
   for (let i = 0; i < BURST_N; i++) {
     const c = document.createElement('canvas'); c.width = m.vw; c.height = m.vh;
     c.getContext('2d').drawImage(video, 0, 0);
-    shots.push({ canvas: c, src: { ...src }, lm: state.lm ? state.lm.map((p) => ({ ...p })) : null, metrics: state.metrics, roll: state.roll || 0,
+    shots.push({ canvas: c, src: { ...src }, lm: state.lm ? state.lm.map((p) => ({ ...p })) : null, metrics: state.metrics, roll: state.roll || 0, mode: state.mode, facing: state.streamFacing,
       comp: state.scores ? Math.max(state.scores.size, state.scores.y, state.scores.x) : 3 });
     const fl = $('#flash'); fl.classList.add('on'); requestAnimationFrame(() => fl.classList.remove('on'));
     if (i < BURST_N - 1) await new Promise((r) => setTimeout(r, BURST_GAP));
@@ -766,6 +808,8 @@ async function blinkScore(shot) {
     let x0 = 1, x1 = 0, y0 = 1, y1 = 0; pts.forEach((p) => { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); });
     const a = (x1 - x0) * (y1 - y0); if (a > bestA) { bestA = a; best = i; }
   });
+  { let x0 = 1, x1 = 0, y0 = 1, y1 = 0; r.faceLandmarks[best].forEach((p) => { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); });
+    shot.face = { x0, x1, y0, y1 }; }   // 相對成品框（src）的臉範圍，給自動亮度／白平衡用
   const cats = (r.faceBlendshapes && r.faceBlendshapes[best] && r.faceBlendshapes[best].categories) || [];
   const get = (n) => { const c2 = cats.find((q) => q.categoryName === n); return c2 ? c2.score : 0; };
   return Math.max(get('eyeBlinkLeft'), get('eyeBlinkRight'));
@@ -791,10 +835,10 @@ const glc = $('#glc');
 const gl = glc.getContext('webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false });
 const VS = `attribute vec2 p; varying vec2 uv; void main(){ uv = vec2(0.5 + 0.5*p.x, 0.5 - 0.5*p.y); gl_Position = vec4(p,0.,1.); }`;
 const FS = `precision highp float; varying vec2 uv;
-uniform sampler2D uTex, uBlur, uMask; uniform vec2 uTexSize; uniform vec4 uCrop; uniform float uRot, uZoom;
+uniform sampler2D uTex, uBlur, uMask; uniform vec2 uTexSize; uniform vec4 uCrop; uniform float uRot, uZoom, uFlip;
 uniform float uExposure, uContrast, uSat, uTemp, uTint, uFade, uGlow, uVig, uBlurAmt;
 void main(){
-  vec2 P = (uv - 0.5) * uCrop.zw; float c = cos(uRot), s = sin(uRot);
+  vec2 P = (uv - 0.5) * uCrop.zw; P.x *= uFlip; float c = cos(uRot), s = sin(uRot);
   P = vec2(c*P.x - s*P.y, s*P.x + c*P.y) / uZoom;
   vec2 t = (uCrop.xy + 0.5*uCrop.zw + P) / uTexSize;
   vec3 col = texture2D(uTex, t).rgb; vec3 bl = texture2D(uBlur, t).rgb; float m = texture2D(uMask, t).r;
@@ -818,7 +862,7 @@ function initGL() {
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  ['uTex', 'uBlur', 'uMask', 'uTexSize', 'uCrop', 'uRot', 'uZoom', 'uExposure', 'uContrast', 'uSat', 'uTemp', 'uTint', 'uFade', 'uGlow', 'uVig', 'uBlurAmt']
+  ['uTex', 'uBlur', 'uMask', 'uTexSize', 'uCrop', 'uRot', 'uZoom', 'uFlip', 'uExposure', 'uContrast', 'uSat', 'uTemp', 'uTint', 'uFade', 'uGlow', 'uVig', 'uBlurAmt']
     .forEach((n) => { U[n] = gl.getUniformLocation(prog, n); });
   const mk = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -844,9 +888,14 @@ function makeBlurCanvas(src) {
  * 目標依 IG 啦啦隊照片：原圖臉亮度調到約 0.58（套濾鏡後約 0.63）；
  * 皮膚的「紅減藍」拉回約 0.16（室內黃光的臉常到 0.30，看起來偏黃），只修 70%，保留現場氣氛 */
 function autoTone(shot) {
-  const m = shot.metrics; if (!m) return { exp: 0, temp: 0 };
-  const { sx, sy, sw, sh } = shot.src, es = Math.max(0.03, m.S.y - m.E.y);
-  const cx = sx + m.E.x * sw, cy = sy + (m.E.y + 0.28 * es) * sh, R = 0.16 * es * sh;
+  const m = shot.metrics, { sx, sy, sw, sh } = shot.src;
+  let cx, cy, R;
+  if (shot.face) {                                 // 有臉部點位：直接量臉頰（鼻子兩側、眼睛下方）
+    const f = shot.face; cx = sx + (f.x0 + f.x1) / 2 * sw; cy = sy + (f.y0 + 0.58 * (f.y1 - f.y0)) * sh; R = 0.16 * (f.y1 - f.y0) * sh;
+  } else if (m && shot.mode !== 'mirror') {         // 對鏡子拍時手機常擋住臉，量不到就不自動調
+    const es = Math.max(0.03, m.S.y - m.E.y);
+    cx = sx + m.E.x * sw; cy = sy + (m.E.y + 0.28 * es) * sh; R = 0.16 * es * sh;
+  } else return { exp: 0, temp: 0 };
   const w = 16, h = 16, c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(shot.canvas, cx - R, cy - R, 2 * R, 2 * R, 0, 0, w, h);
   const d = x.getImageData(0, 0, w, h).data; let r = 0, g = 0, b = 0;
@@ -868,13 +917,13 @@ function defaultCrop(shot, aspectKey) {
   if (shot.metrics) {
     const ey = src.sy + shot.metrics.E.y * src.sh, cx = src.sx + shot.metrics.cx * src.sw;
     y = ey - st.eye * h;
-    if (w < src.sw) x = cx - XPOS[state.xpos].k * w;
+    if (w < src.sw) x = cx - targetX() * w;
   }
   return clampCrop({ x, y, w, h }, W, H);
 }
 function clampCrop(c, W, H) { c.x = Math.max(0, Math.min(W - c.w, c.x)); c.y = Math.max(0, Math.min(H - c.h, c.y)); return c; }
 
-const ed = { exposureAuto: 0, tempAuto: 0, blurReady: false };
+const ed = { exposureAuto: 0, tempAuto: 0, blurReady: false, flip: false };
 async function openEditor() {
   state.editing = true; video.pause();
   $('#editor').classList.remove('hidden'); $('#edBusy').classList.remove('hidden'); $('#edBusy').textContent = '挑選中…';
@@ -885,6 +934,8 @@ async function openEditor() {
   state.bestIdx = bi;
   buildThumbs();
   state.cropAspect = state.aspect;
+  ed.flip = !!(state.shots[bi] && state.shots[bi].facing === 'user');   // 自拍預設存成和預覽一樣（鏡像）
+  setFlipChip(); $('#autoEditNote').textContent = '';
   selectShot(bi);
   $('#edBusy').classList.add('hidden');
 }
@@ -912,7 +963,7 @@ function selectShot(i) {
   if (+$('#sBlur').value > 0) ensureMask();
 }
 function updateCropChips(shot) {
-  document.querySelectorAll('#cropRow .fchip').forEach((b) => {
+  document.querySelectorAll('#cropRow .fchip[data-c]').forEach((b) => {
     const A = ASPECTS[b.dataset.c], fits = shot.src.sw / A <= shot.canvas.height + 1;
     b.disabled = !fits; b.style.opacity = fits ? 1 : 0.35; b.classList.toggle('on', b.dataset.c === state.cropAspect);
   });
@@ -960,7 +1011,7 @@ function render() {
   const c = state.crop, maxSide = 2048, k = Math.min(1, maxSide / Math.max(c.w, c.h));
   const ow = Math.round(c.w * k), oh = Math.round(c.h * k);
   if (!prog) { // 沒有 WebGL：直接畫原圖裁切
-    glc.width = ow; glc.height = oh; const x2 = glc.getContext('2d'); if (x2) x2.drawImage(shot.canvas, c.x, c.y, c.w, c.h, 0, 0, ow, oh); fitCanvas(); return;
+    glc.width = ow; glc.height = oh; const x2 = glc.getContext('2d'); if (x2) { x2.setTransform(ed.flip ? -1 : 1, 0, 0, 1, ed.flip ? ow : 0, 0); x2.drawImage(shot.canvas, c.x, c.y, c.w, c.h, 0, 0, ow, oh); x2.setTransform(1, 0, 0, 1, 0, 0); } fitCanvas(); return;
   }
   if (glc.width !== ow || glc.height !== oh) { glc.width = ow; glc.height = oh; }
   fitCanvas();
@@ -970,7 +1021,9 @@ function render() {
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texMask); gl.uniform1i(U.uMask, 2);
   gl.uniform2f(U.uTexSize, shot.canvas.width, shot.canvas.height);
   gl.uniform4f(U.uCrop, c.x, c.y, c.w, c.h);
-  const th = Math.abs(shot.roll) < 10 ? shot.roll * Math.PI / 180 : 0;   // 拍攝當下的傾斜，轉回水平
+  // 拍攝當下的傾斜，轉回水平。前鏡頭的原始畫面是反的，轉的方向也相反（未實機確認）
+  const th = Math.abs(shot.roll) < 10 ? (shot.facing === 'user' ? -1 : 1) * shot.roll * Math.PI / 180 : 0;
+  gl.uniform1f(U.uFlip, ed.flip ? -1 : 1);
   const ar = Math.max(c.w / c.h, c.h / c.w);
   gl.uniform1f(U.uRot, th); gl.uniform1f(U.uZoom, Math.cos(Math.abs(th)) + Math.sin(Math.abs(th)) * ar);
   const p = params();
@@ -989,7 +1042,7 @@ let drag = null;
 glc.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, c: { ...state.crop } }; glc.setPointerCapture(e.pointerId); });
 glc.addEventListener('pointermove', (e) => {
   if (!drag) return; const shot = state.shots[state.sel], k = state.crop.w / glc.clientWidth;
-  state.crop = clampCrop({ ...drag.c, x: drag.c.x - (e.clientX - drag.x) * k, y: drag.c.y - (e.clientY - drag.y) * k }, shot.canvas.width, shot.canvas.height);
+  state.crop = clampCrop({ ...drag.c, x: drag.c.x - (ed.flip ? -1 : 1) * (e.clientX - drag.x) * k, y: drag.c.y - (e.clientY - drag.y) * k }, shot.canvas.width, shot.canvas.height);
   render();
 });
 glc.addEventListener('pointerup', () => { drag = null; });
@@ -1002,6 +1055,59 @@ function buildFilters() {
     box.appendChild(b);
   });
 }
+/* ---------------- 一鍵後製 ----------------
+ * 用評分挑出的那張，量整張的亮度、飽和、冷暖和臉的亮度，選濾鏡和強度，
+ * 再設亮度、背景虛化、裁切，一次套好；之後仍可手動改。
+ * 規則依 IG 啦啦隊照片的量測（設計方案 3-1）：臉亮、偏粉白、皮膚飽和低、暗部不死黑。
+ */
+function sceneStats(shot) {
+  const { sx, sy, sw, sh } = shot.src, w = 48, h = Math.max(1, Math.round(48 * sh / sw));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(shot.canvas, sx, sy, sw, sh, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data; let Y = 0, S = 0, warm = 0; const n = w * h;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    Y += 0.2126 * r + 0.7152 * g + 0.0722 * b; S += mx > 0 ? (mx - mn) / mx : 0; warm += r - b;
+  }
+  Y /= n; S /= n; warm /= n;
+  let face = null;
+  if (shot.face) {
+    const f = shot.face, fx = Math.round((f.x0 + f.x1) / 2 * w), fy = Math.round((f.y0 + 0.58 * (f.y1 - f.y0)) * h), rr = Math.max(1, Math.round(0.16 * (f.y1 - f.y0) * h));
+    let s2 = 0, k = 0;
+    for (let yy = fy - rr; yy <= fy + rr; yy++) for (let xx = fx - rr; xx <= fx + rr; xx++) if (xx >= 0 && yy >= 0 && xx < w && yy < h) { const i = (yy * w + xx) * 4; s2 += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255; k++; }
+    if (k) face = s2 / k;
+  }
+  return { Y, S, warm, face };
+}
+function pickLook(shot) {
+  const st = sceneStats(shot), style = state.style;
+  let f = 'cream', strength = 80, exposure = 0, why = '';
+  if (st.Y < 0.28) { f = 'film'; strength = 60; why = '夜景／偏暗，用暖調保留氣氛'; }
+  else if (st.face !== null && st.face < st.Y * 0.6 && st.Y > 0.42) { f = 'airy'; strength = 70; exposure = 25; why = '逆光，把臉拉亮'; }
+  else if (st.Y > 0.55 && st.S < 0.2) { f = 'airy'; strength = 80; why = '背景明亮乾淨，用日系空氣'; }
+  else if (st.S > 0.38) { f = 'cream'; strength = 70; why = '顏色很多，用奶油清透壓一點飽和'; }
+  else if (st.warm > 0.12) { f = 'pink'; strength = 75; why = '室內黃光，用韓系粉嫩把膚色拉回粉白'; }
+  else { f = 'cream'; strength = 80; why = '一般光線，用奶油清透'; }
+  const blur = shot.mode !== 'mirror' && ['close', 'waist', 'half'].includes(style) && shot.lm ? 30 : 0;
+  return { f, strength, exposure, blur, why };
+}
+function oneTapEdit() {
+  const shot = state.shots[state.sel]; if (!shot) return;
+  const L = pickLook(shot);
+  state.filter = L.f; buildFilters();
+  $('#sStrength').value = L.strength; $('#vStrength').textContent = L.strength;
+  $('#sExposure').value = L.exposure; $('#vExposure').textContent = L.exposure;
+  $('#sBlur').value = L.blur; $('#vBlur').textContent = L.blur;
+  state.cropAspect = state.aspect; state.crop = defaultCrop(shot, state.cropAspect); updateCropChips(shot);
+  const name = (FILTERS.find((q) => q.k === L.f) || {}).label;
+  $('#autoEditNote').textContent = `已套用：${name} ${L.strength}%${L.exposure ? `、亮度 +${L.exposure}` : ''}${L.blur ? `、背景虛化 ${L.blur}` : ''}、${{ '45': '4:5', '916': '9:16', '34': '3:4' }[state.cropAspect]} 裁切。${L.why}。可以再自己調。`;
+  render();
+  if (L.blur > 0) ensureMask();
+}
+$('#autoEditBtn').onclick = oneTapEdit;
+function setFlipChip() { $('#flipBtn').classList.toggle('on', ed.flip); }
+$('#flipBtn').onclick = () => { ed.flip = !ed.flip; setFlipChip(); render(); };
+
 const pad = (n) => String(n).padStart(2, '0');
 async function savePhoto() {
   render();
@@ -1030,11 +1136,23 @@ function loop(now) {
   }
   if (state.dirty || now - state.lastUI >= UI_MS) { state.lastUI = now; renderUI(now); }
   // 疊圖只在偵測結果、到位狀態、樣子／比例／格線、畫面大小改變時重畫
-  const key = [state.style, state.aspect, state.grid, state.xpos, state.ok, overlay.clientWidth, overlay.clientHeight, !!state.lm].join('|');
+  const key = [state.mode, state.style, state.aspect, state.grid, state.xpos, state.ok, overlay.clientWidth, overlay.clientHeight, !!state.lm].join('|');
   if (state.dirty || key !== state.drawKey) { state.drawKey = key; state.dirty = false; draw(); }
 }
 
 /* ---------------- 控制項 ---------------- */
+function applyMode(k, restart = true) {
+  state.mode = k; const M = MODES[k];
+  document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.m === k));
+  document.querySelectorAll('#styleSeg button').forEach((b) => b.classList.toggle('hidden', !M.styles.includes(b.dataset.k)));
+  $('#app').classList.toggle('mirrorView', !!M.mirrorView);
+  if (!M.styles.includes(state.style)) applyStyle(M.styles[M.styles.length - 1]);
+  state.lm = null; state.metrics = null; state.ok = false; state.instr = null; state.tipAt = 0; state.dirty = true; persist();
+  if (restart && state.running && state.streamFacing !== M.facing) startCamera().catch(showCameraError);
+  if (k === 'selfie') toast('自拍：照著指示移動頭和手機，變綠就按快門');
+  else if (k === 'mirror') toast('對鏡子拍：畫面裡是鏡子中的你，手機不要擋住臉');
+}
+document.querySelectorAll('#modeSeg button').forEach((b) => b.onclick = () => applyMode(b.dataset.m));
 function applyStyle(k) {
   state.style = k; document.querySelectorAll('#styleSeg button').forEach((b) => b.classList.toggle('active', b.dataset.k === k));
   state.ok = false; state.okStreak = 0; state.instr = null; state.tipAt = 0; persist();
@@ -1053,15 +1171,15 @@ $('#retakeBtn').onclick = closeEditor;
 $('#saveBtn').onclick = savePhoto;
 ['sStrength', 'sExposure'].forEach((id) => $('#' + id).addEventListener('input', (e) => { $('#v' + id.slice(1)).textContent = e.target.value; render(); }));
 $('#sBlur').addEventListener('input', (e) => { $('#vBlur').textContent = e.target.value; if (+e.target.value > 0 && !ed.blurReady) ensureMask(); else render(); });
-document.querySelectorAll('#cropRow .fchip').forEach((b) => b.onclick = () => {
+document.querySelectorAll('#cropRow .fchip[data-c]').forEach((b) => b.onclick = () => {
   if (b.disabled) return; state.cropAspect = b.dataset.c; const shot = state.shots[state.sel];
   state.crop = defaultCrop(shot, state.cropAspect); updateCropChips(shot); render();
 });
 window.addEventListener('resize', () => { if (state.editing) fitCanvas(); });
 $('#helpBtn').onclick = () => showError({ icon: '💡', title: '怎麼用', msg: '先選想要的樣子，再照指示移動手機，變綠色就按快門。',
-  tips: ['粉紅虛線是目標：一條放眼睛、一條是下緣（胸口、大腿或腳尖）。', '指示以「拍照的人」為主語，例如「手機往左移」。',
+  tips: ['先選拍法：幫別人拍、自拍（前鏡頭）、對鏡子拍（後鏡頭對著鏡子）。', '粉紅虛線是目標：一條放眼睛、一條是下緣（胸口、腰、大腿或腳尖）。', '幫別人拍時指示講給拿手機的人；自拍和對鏡子拍時講給你自己，例如「手機拿近一點」「離鏡子遠一點」。',
     '全身照請蹲低、手機稍微往上仰，「腿長指數」變綠代表腿拍得夠長。', '按一下快門會連拍 5 張，自動挑最清楚、沒閉眼的一張。',
-    '拍完可以換濾鏡、調亮度、開背景虛化，也能改成 4:5／3:4／9:16。', '🔒 影像只在手機上處理，不會上傳。'],
+    '拍完按「一鍵後製」自動選濾鏡、亮度、虛化和裁切；也可以自己換濾鏡、左右翻轉、改成 4:5／3:4／9:16。', '🔒 影像只在手機上處理，不會上傳。'],
   actions: [{ label: '知道了', fn: () => {} }] });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !state.running || state.editing) return;
@@ -1080,7 +1198,7 @@ async function startFlow() {
   loadPose();
 }
 $('#startBtn').onclick = startFlow;
-applyStyle(state.style); applyAspect(state.aspect); buildFilters();
+applyStyle(state.style); applyMode(state.mode, false); applyAspect(state.aspect); buildFilters();
 $('#gridLabel').textContent = state.grid ? '格線 開' : '格線 關';
 if (!window.isSecureContext) checkEnvironment();
 </script>
