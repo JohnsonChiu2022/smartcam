@@ -276,17 +276,25 @@ STYLES.waist = { label: '腰上', eye: 0.24, ref: 'hip', refY: 0.95, refName: '�
  */
 const MODES = {
   other:  { label: '幫別人拍', facing: 'environment', styles: ['close', 'half', 'full', 'scene'] },
+  // over：這個模式下覆蓋樣子的數字。來源：IG 鏡子自拍／前鏡頭自拍 36 張（2026-12-21 量，換算成 4:5 畫面）
   selfie: { label: '自拍', facing: 'user', mirrorView: true, styles: ['close', 'waist'],
+    over: { close: { eye: 0.30, refY: 1.06, refName: '胸口' } },   // 前鏡頭自拍 10 張：眼睛中位 0.30、臉高約 38%、胸口在畫面下緣外
+    tone: { lum: 0.55, rb: 0.20 },
     instr: { closer: { icon: '＋', text: '手機拿近一點' }, back: { icon: '－', text: '手臂伸直，手機拿遠一點' },
       left: { icon: '←', text: '身體往你的左邊移' }, right: { icon: '→', text: '身體往你的右邊移' },
       up: { icon: '↑', text: '手機舉高一點' }, down: { icon: '↓', text: '手機放低一點' } },
     tips: ['手機舉到比眼睛高一點、稍微往下拍，臉看起來比較小', '手臂伸直，下巴微收、往前一點', '臉朝向窗戶或亮的地方', '看鏡頭，不要看螢幕裡的自己'] },
-  mirror: { label: '對鏡子拍', facing: 'environment', styles: ['half', 'full'],
+  mirror: { label: '對鏡子拍', facing: 'environment', styles: ['close', 'waist', 'full'],
+    over: { close: { eye: 0.28, refY: 0.98 },                                         // 鏡子近拍 8 張：眼睛 0.28、切在胸口，手機都在臉旁
+      waist: { eye: 0.25, refY: 0.92 },                                               // 鏡子腰上 5 張：眼睛 0.25、腰在 0.91
+      full: { eye: 0.30, refY: 0.95, label: '全身', legs: false } },                  // 鏡子全身 4 張：手機在胸口平拍，頭上留比較多
+    tone: { lum: 0.52, rb: 0.22 },
     instr: { closer: { icon: '＋', text: '離鏡子近一點' }, back: { icon: '－', text: '離鏡子遠一點' },
       left: { icon: '→', text: '往右站一點' }, right: { icon: '←', text: '往左站一點' },
       up: { icon: '↑', text: '手機舉高一點' }, down: { icon: '↓', text: '手機放低一點' } },
-    tips: ['先把鏡子擦乾淨，關掉閃光燈', '手機放在胸口到腰的高度，保持垂直，不要往下拍', '手機別擋住臉，可以放在臉旁或胸前', '身體側一點、一腳在前，腿看起來比較長'] },
+    tips: ['先把鏡子擦乾淨，關掉閃光燈', '近拍：手機舉到臉旁、跟眼睛差不多高，臉要露出來', '全身：手機放胸口高度、保持垂直，不要往下拍', '手機擋住臉也是一種拍法，但這樣比較難自動調膚色', '身體側一點、一腳在前，腿看起來比較長'] },
 };
+const curStyle = () => Object.assign({}, STYLES[state.style], (MODES[state.mode].over || {})[state.style]);
 const ASPECTS = { '45': 4 / 5, '916': 9 / 16, '34': 3 / 4 };
 const XPOS = [{ k: 0.5, label: '人在中間' }, { k: 1 / 3, label: '人在左三分' }, { k: 2 / 3, label: '人在右三分' }];
 const TOL = { scale: 0.12, y: 0.04, x: 0.08 };   // 容許：縮放 ±12%、上下 ±4%、左右 ±8%
@@ -551,7 +559,7 @@ function detect(now) {
     if (fresh) state.lm = L.map((p) => ({ x: p.x, y: p.y, v: p.visibility ?? 1 }));
     else L.forEach((p, i) => { const q = state.lm[i]; q.x += EMA * (p.x - q.x); q.y += EMA * (p.y - q.y); q.v += EMA * ((p.visibility ?? 1) - q.v); });
     state.lastSeen = now;
-    state.metrics = measure(state.lm, STYLES[state.style]);
+    state.metrics = measure(state.lm, curStyle());
     evaluate(now);
   }
   if (now - state.lastLight > 1000) { state.lastLight = now; state.light = measureLight(state.metrics); }
@@ -601,7 +609,7 @@ function computeScores(m, st) {
     x: Math.abs(dx) / TOL.x, xDir: dx < 0 ? 'left' : 'right', scale, dy, dx };
 }
 function evaluate(now) {
-  const st = STYLES[state.style], m = state.metrics;
+  const st = curStyle(), m = state.metrics;
   if (!m) { state.ok = false; state.okStreak = 0; state.instr = null; return; }
   const s = computeScores(m, st); state.scores = s;
   const worst = Math.max(s.size, s.y, s.x);
@@ -663,7 +671,7 @@ function setDom(sel, prop, val) {            // 只有內容變了才動 DOM，�
   else if (prop === 'transform') el.style.transform = val; else if (prop.startsWith('cls:')) el.classList.toggle(prop.slice(4), val);
 }
 function renderUI(now) {
-  const shutter = $('#shutter'), st = STYLES[state.style];
+  const shutter = $('#shutter'), st = curStyle();
   // 警示：歪、逆光、太暗、往下拍（全身）
   let warn = '';
   if (state.roll !== null) {
@@ -717,7 +725,7 @@ function resizeOverlay() {
 }
 function draw() {
   const view = resizeOverlay(); octx.clearRect(0, 0, view.W, view.H);
-  const F = frameRect(view.W, view.H, state.aspect), st = STYLES[state.style];
+  const F = frameRect(view.W, view.H, state.aspect), st = curStyle();
   octx.fillStyle = 'rgba(0,0,0,0.6)';
   if (F.y > 0.5) { octx.fillRect(0, 0, view.W, F.y); octx.fillRect(0, F.y + F.h, view.W, view.H - F.y - F.h); }
   if (F.x > 0.5) { octx.fillRect(0, F.y, F.x, F.h); octx.fillRect(F.x + F.w, F.y, view.W - F.x - F.w, F.h); }
@@ -737,7 +745,7 @@ function draw() {
   };
   line(st.eye, '眼睛放這裡');
   if (st.flex) line(0.985, '下緣切在大腿到腳底都可以');
-  else line(Math.min(st.refY, 0.985), st.refY >= 1 ? `${st.refName}切在底邊` : `${st.refName}放這裡`);
+  else line(Math.min(st.refY, 0.985), st.refY > 1.02 ? `${st.refName}在畫面下緣外一點` : st.refY >= 1 ? `${st.refName}切在底邊` : `${st.refName}放這裡`);
   const mv = !!MODES[state.mode].mirrorView, X = (x) => (mv ? 1 - x : x) * W;   // 預覽是鏡像時，點位也左右翻
   const tx = XPOS[state.xpos].k * W;
   octx.strokeStyle = 'rgba(255,111,165,0.5)'; octx.lineWidth = 1; octx.setLineDash([3, 6]);
@@ -902,8 +910,9 @@ function autoTone(shot) {
   for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
   const n = 255 * w * h; r /= n; g /= n; b /= n;
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b; if (lum <= 0.02) return { exp: 0, temp: 0 };
-  const exp = Math.max(-0.3, Math.min(0.8, Math.log2(0.58 / lum))) * 0.8;
-  const temp = Math.max(-1, Math.min(0.4, (0.16 - (r - b)) / (0.1 * (r + b)) * 0.7));
+  const T = (MODES[shot.mode] || {}).tone || { lum: 0.58, rb: 0.16 };   // 自拍、鏡子自拍實際上傳的照片比較暗、比較暖（臉亮度 .5~.55、R−B 約 .22）
+  const exp = Math.max(-0.3, Math.min(0.8, Math.log2(T.lum / lum))) * 0.8;
+  const temp = Math.max(-1, Math.min(0.4, (T.rb - (r - b)) / (0.1 * (r + b)) * 0.7));
   return { exp, temp };
 }
 
@@ -912,7 +921,7 @@ function defaultCrop(shot, aspectKey) {
   const A = ASPECTS[aspectKey], W = shot.canvas.width, H = shot.canvas.height, src = shot.src;
   let w = src.sw, h = w / A;
   if (h > H) { h = H; w = h * A; }
-  const st = STYLES[state.style];
+  const st = curStyle();
   let x = src.sx + (src.sw - w) / 2, y = src.sy + (src.sh - h) / 2;
   if (shot.metrics) {
     const ey = src.sy + shot.metrics.E.y * src.sh, cx = src.sx + shot.metrics.cx * src.sw;
@@ -1086,7 +1095,7 @@ function pickLook(shot) {
   else if (st.face !== null && st.face < st.Y * 0.6 && st.Y > 0.42) { f = 'airy'; strength = 70; exposure = 25; why = '逆光，把臉拉亮'; }
   else if (st.Y > 0.55 && st.S < 0.2) { f = 'airy'; strength = 80; why = '背景明亮乾淨，用日系空氣'; }
   else if (st.S > 0.38) { f = 'cream'; strength = 70; why = '顏色很多，用奶油清透壓一點飽和'; }
-  else if (st.warm > 0.12) { f = 'pink'; strength = 75; why = '室內黃光，用韓系粉嫩把膚色拉回粉白'; }
+  else if (st.warm > (shot.mode === 'other' || !shot.mode ? 0.12 : 0.18)) { f = 'pink'; strength = 75; why = '室內黃光，用韓系粉嫩把膚色拉回粉白'; }
   else { f = 'cream'; strength = 80; why = '一般光線，用奶油清透'; }
   const blur = shot.mode !== 'mirror' && ['close', 'waist', 'half'].includes(style) && shot.lm ? 30 : 0;
   return { f, strength, exposure, blur, why };
@@ -1144,7 +1153,7 @@ function loop(now) {
 function applyMode(k, restart = true) {
   state.mode = k; const M = MODES[k];
   document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.m === k));
-  document.querySelectorAll('#styleSeg button').forEach((b) => b.classList.toggle('hidden', !M.styles.includes(b.dataset.k)));
+  document.querySelectorAll('#styleSeg button').forEach((b) => { b.classList.toggle('hidden', !M.styles.includes(b.dataset.k)); b.textContent = ((M.over || {})[b.dataset.k] || {}).label || STYLES[b.dataset.k].label; });
   $('#app').classList.toggle('mirrorView', !!M.mirrorView);
   if (!M.styles.includes(state.style)) applyStyle(M.styles[M.styles.length - 1]);
   state.lm = null; state.metrics = null; state.ok = false; state.instr = null; state.tipAt = 0; state.dirty = true; persist();
